@@ -62,7 +62,9 @@ type BackgroundUploadRequest struct {
 	Latitude       string `json:"latitude,omitempty"`
 	Longitude      string `json:"longitude,omitempty"`
 	TimezoneOffset string `json:"timezoneOffset,omitempty"`
-	SourceChecksum string `json:"-"`
+	// Immich ID of an already uploaded paired video; links this still as a Live Photo.
+	LivePhotoVideoID string `json:"livePhotoVideoId,omitempty"`
+	SourceChecksum   string `json:"-"`
 }
 
 // MobileAppMetadata represents the metadata value for mobile-app key
@@ -237,17 +239,18 @@ func BackgroundUploadHandler(immichServerURL string) http.HandlerFunc {
 func extractMetadata(r *http.Request) BackgroundUploadRequest {
 	// Try to get metadata from custom headers first
 	metadata := BackgroundUploadRequest{
-		DeviceAssetID:  r.Header.Get("X-Device-Asset-Id"),
-		DeviceID:       r.Header.Get("X-Device-Id"),
-		FileCreatedAt:  r.Header.Get("X-File-Created-At"),
-		FileModifiedAt: r.Header.Get("X-File-Modified-At"),
-		IsFavorite:     r.Header.Get("X-Is-Favorite"),
-		Filename:       r.Header.Get("X-Filename"),
-		ContentType:    r.Header.Get("X-Content-Type"),
-		ICloudId:       r.Header.Get("X-iCloud-Id"),
-		Latitude:       r.Header.Get("X-Latitude"),
-		Longitude:      r.Header.Get("X-Longitude"),
-		TimezoneOffset: r.Header.Get("X-Timezone-Offset"),
+		DeviceAssetID:    r.Header.Get("X-Device-Asset-Id"),
+		DeviceID:         r.Header.Get("X-Device-Id"),
+		FileCreatedAt:    r.Header.Get("X-File-Created-At"),
+		FileModifiedAt:   r.Header.Get("X-File-Modified-At"),
+		IsFavorite:       r.Header.Get("X-Is-Favorite"),
+		Filename:         r.Header.Get("X-Filename"),
+		ContentType:      r.Header.Get("X-Content-Type"),
+		ICloudId:         r.Header.Get("X-iCloud-Id"),
+		Latitude:         r.Header.Get("X-Latitude"),
+		Longitude:        r.Header.Get("X-Longitude"),
+		TimezoneOffset:   r.Header.Get("X-Timezone-Offset"),
+		LivePhotoVideoID: r.Header.Get("X-Live-Photo-Video-Id"),
 	}
 
 	// Fall back to query parameters if headers are not set
@@ -329,6 +332,9 @@ func createMultipartRequest(metadata BackgroundUploadRequest, photoData []byte) 
 		"fileCreatedAt":  metadata.FileCreatedAt,
 		"fileModifiedAt": metadata.FileModifiedAt,
 		"isFavorite":     metadata.IsFavorite,
+	}
+	if metadata.LivePhotoVideoID != "" {
+		fields["livePhotoVideoId"] = metadata.LivePhotoVideoID
 	}
 
 	for key, value := range fields {

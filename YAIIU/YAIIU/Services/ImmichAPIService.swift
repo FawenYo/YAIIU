@@ -86,6 +86,7 @@ class ImmichAPIService: NSObject {
         iCloudId: String? = nil,
         latitude: Double? = nil,
         longitude: Double? = nil,
+        livePhotoVideoId: String? = nil,
         progressHandler: ((Double) -> Void)? = nil,
         onTransferStarted: (() -> Void)? = nil,
         responseHandler: ((Result<UploadResponse, Error>, Int64) -> Void)? = nil
@@ -166,7 +167,8 @@ class ImmichAPIService: NSObject {
             iCloudId: iCloudId,
             latitude: latitude,
             longitude: longitude,
-            sourceChecksum: sourceChecksum
+            sourceChecksum: sourceChecksum,
+            livePhotoVideoId: livePhotoVideoId
         )
         let epilogueData = "\r\n--\(boundary)--\r\n".data(using: .utf8)!
 
@@ -268,7 +270,8 @@ class ImmichAPIService: NSObject {
         iCloudId: String?,
         latitude: Double?,
         longitude: Double?,
-        sourceChecksum: String?
+        sourceChecksum: String?,
+        livePhotoVideoId: String?
     ) -> Data {
         var body = Data()
 
@@ -283,6 +286,9 @@ class ImmichAPIService: NSObject {
         appendField(name: "fileCreatedAt", value: dateFormatter.string(from: createdAt))
         appendField(name: "fileModifiedAt", value: dateFormatter.string(from: modifiedAt))
         appendField(name: "isFavorite", value: String(isFavorite))
+        if let livePhotoVideoId {
+            appendField(name: "livePhotoVideoId", value: livePhotoVideoId)
+        }
 
         if iCloudId != nil || sourceChecksum != nil {
             let metadata = MobileAppMetadata(

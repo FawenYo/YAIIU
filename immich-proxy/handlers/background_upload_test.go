@@ -41,3 +41,37 @@ func TestBackgroundUploadReturnsImmichAssetIDHeader(t *testing.T) {
 		t.Fatalf("asset id header = %q", got)
 	}
 }
+
+func TestBackgroundUploadForwardsLivePhotoVideoID(t *testing.T) {
+	fieldsByRequest := make(chan map[string]string, 2)
+	immich := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Errorf("parse multipart: %v", err)
+		}
+		fields := map[string]string{}
+		for key, values := range r.MultipartForm.Value {
+			fields[key] = values[0]
+		}
+		fieldsByRequest <- fields
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"id":"photo","duplicate":false}`)
+	}))
+	defer immich.Close()
+
+	for _, videoID := range []string{"0b3c3d4e-video", ""} {
+		req := httptest.NewRequest(http.MethodPost, "/api/assets/background", strings.NewReader("still"))
+		req.Header.Set("X-Filename", "IMG_0001.HEIC")
+		if videoID != "" {
+			req.Header.Set("X-Live-Photo-Video-Id", videoID)
+		}
+		BackgroundUploadHandler(immich.URL).ServeHTTP(httptest.NewRecorder(), req)
+
+		value, present := (<-fieldsByRequest)["livePhotoVideoId"]
+		if videoID == "" && present {
+			t.Fatalf("livePhotoVideoId sent without header: %q", value)
+		}
+		if videoID != "" && value != videoID {
+			t.Fatalf("livePhotoVideoId = %q, want %q", value, videoID)
+		}
+	}
+}

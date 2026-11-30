@@ -85,6 +85,7 @@ enum TimezoneGeocodingError: Error {
 }
 private struct UploadPreparation: @unchecked Sendable {
     let resources: [PHAssetResource]
+    let isLivePhoto: Bool
     let isFavorite: Bool
     let createdAt: Date
     let modifiedAt: Date
@@ -92,6 +93,37 @@ private struct UploadPreparation: @unchecked Sendable {
     let iCloudId: String?
     let latitude: Double?
     let longitude: Double?
+}
+
+/// One-shot hand-off of a paired video's Immich ID from its response callback
+/// to the producer that uploads the still next.
+private final class PairedVideoResponse: @unchecked Sendable {
+    private let lock = NSLock()
+    private var result: String??
+    private var waiter: CheckedContinuation<String?, Never>?
+
+    func resolve(_ id: String?) {
+        lock.lock()
+        guard result == nil else { lock.unlock(); return }
+        result = .some(id)
+        let waiter = waiter
+        self.waiter = nil
+        lock.unlock()
+        waiter?.resume(returning: id)
+    }
+
+    func value() async -> String? {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            if let result {
+                lock.unlock()
+                continuation.resume(returning: result)
+            } else {
+                waiter = continuation
+                lock.unlock()
+            }
+        }
+    }
 }
 struct PreparedUploadQueue: @unchecked Sendable {
     let entries: [(asset: PHAsset, filename: String, hasRAW: Bool, resourceCount: Int)]
@@ -479,7 +511,14 @@ class UploadManager: ObservableObject {
         let asset = item.asset
         let localIdentifier = item.localIdentifier
         let metadata = await Task.detached(priority: .userInitiated) {
-            let resources = PhotoLibraryManager.shared.getUploadableResources(for: asset)
+            var resources = PhotoLibraryManager.shared.getUploadableResources(for: asset)
+            // Immich links a Live Photo when the still is uploaded with the
+            // paired video's asset ID, so the video must be uploaded first.
+            let isLivePhoto = asset.mediaSubtypes.contains(.photoLive)
+            if isLivePhoto {
+                let isVideo = { Self.getResourceType(for: $0) == "video" }
+                resources = resources.filter(isVideo) + resources.filter { !isVideo($0) }
+            }
             // Timezone only affects EXIF rewrites of JPEG/PNG; skip geocoding otherwise.
             let needsTimezone = resources.contains {
                 ImageTimezoneMetadata.canRewrite(
@@ -490,6 +529,7 @@ class UploadManager: ObservableObject {
             let timezone = needsTimezone ? await Self.getTimezone(for: asset) : nil
             return UploadPreparation(
                 resources: resources,
+                isLivePhoto: isLivePhoto,
                 isFavorite: asset.isFavorite,
                 createdAt: asset.creationDate ?? Date(),
                 modifiedAt: asset.modificationDate ?? Date(),
@@ -532,6 +572,7 @@ class UploadManager: ObservableObject {
                     responseTracker.markFailed(error: UploadError.itemDeallocated)
                     return
                 }
+                var livePhotoVideoId: String?
                 for (index, resource) in resources.enumerated() {
                     let resourceType = Self.getResourceType(for: resource)
                     let filename = PhotoLibraryManager.shared.getFilename(for: resource)
@@ -539,6 +580,8 @@ class UploadManager: ObservableObject {
                     let deviceAssetId = "\(item.localIdentifier)-\(resourceType)-\(filename)"
                     let currentIndex = index
                     let isLastResource = (index + 1 == totalResources)
+                    let pairedVideoResponse = metadata.isLivePhoto && resourceType == "video"
+                        ? PairedVideoResponse() : nil
 
                     await MainActor.run {
                         // Each resource (including RAW partners) has its own
@@ -563,6 +606,7 @@ class UploadManager: ObservableObject {
                             iCloudId: metadata.iCloudId,
                             latitude: metadata.latitude,
                             longitude: metadata.longitude,
+                            livePhotoVideoId: resourceType == "raw" ? nil : livePhotoVideoId,
                             progressHandler: { progress in
                                 let baseProgress = Double(currentIndex) / Double(totalResources)
                                 let resourceProgress = progress / Double(totalResources)
@@ -591,14 +635,22 @@ class UploadManager: ObservableObject {
                                         isFavorite: metadata.isFavorite
                                     )
                                     responseTracker.markCompleted()
+                                    pairedVideoResponse?.resolve(response.id)
                                 case .failure(let error):
                                     responseTracker.markFailed(error: error)
+                                    pairedVideoResponse?.resolve(nil)
                                 }
                             }
                         )
                     } catch {
                         responseTracker.markFailed(error: error)
                         break
+                    }
+                    if let pairedVideoResponse {
+                        // Holds the transfer slot until Immich assigns the video ID;
+                        // the still cannot be linked without it.
+                        livePhotoVideoId = await pairedVideoResponse.value()
+                        if livePhotoVideoId == nil { break }
                     }
 
                     await MainActor.run {
