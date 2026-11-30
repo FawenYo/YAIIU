@@ -420,7 +420,10 @@ final class BackgroundUploadExtensionCore {
                     immichId: immichId ?? "unknown",
                     fileSize: 0,
                     isDuplicate: false,
-                    adjustmentVersion: adjustmentVersion
+                    adjustmentVersion: adjustmentVersion,
+                    marksAssetOnServer: !Self.isLivePhotoVideo(
+                        resourceType: identity.resourceType, asset: currentAsset
+                    )
                 )
                 SharedSettings.shared.lastBackgroundUploadAt = Date()
             }
@@ -977,6 +980,7 @@ final class BackgroundUploadExtensionCore {
             let resources = allResources.filter(self.shouldUpload)
             let resourceAvailabilityUnknown = allResources.isEmpty
             var assetHasOutstandingWork = false
+            var assetPending = [PHAssetResource]()
 
             for resource in resources {
                 let type = self.resourceTypeString(for: resource)
@@ -1002,8 +1006,13 @@ final class BackgroundUploadExtensionCore {
                 }
 
                 assetHasOutstandingWork = true
-                pending.append(resource)
+                assetPending.append(resource)
             }
+            pending.append(contentsOf: self.livePhotoOrdered(
+                assetPending,
+                asset: asset,
+                videoInFlight: inflightKeys.contains("\(asset.localIdentifier)||video")
+            ))
 
             if !assetHasOutstandingWork && !resourceAvailabilityUnknown {
                 self.database.removeQueuedAsset(asset.localIdentifier)
@@ -1073,6 +1082,7 @@ final class BackgroundUploadExtensionCore {
                 self.logDebug("Discovery progress: scanned \(scanned), found \(pending.count) pending")
             }
             let resources = PHAssetResource.assetResources(for: asset)
+            var assetPending = [PHAssetResource]()
             for r in resources where self.shouldUpload(r) {
                 let type = self.resourceTypeString(for: r)
                 let key = "\(asset.localIdentifier)||\(type)"
@@ -1088,9 +1098,14 @@ final class BackgroundUploadExtensionCore {
                     assetId: asset.localIdentifier,
                     resourceType: type
                 ) {
-                    pending.append(r)
+                    assetPending.append(r)
                 }
             }
+            pending.append(contentsOf: self.livePhotoOrdered(
+                assetPending,
+                asset: asset,
+                videoInFlight: inflightKeys.contains("\(asset.localIdentifier)||video")
+            ))
         }
 
         let enumerate: (PHFetchResult<PHAsset>) -> Void = { fetchResult in
@@ -1222,6 +1237,12 @@ final class BackgroundUploadExtensionCore {
             req.setValue(String(location.coordinate.longitude), forHTTPHeaderField: "X-Longitude")
         }
 
+        if asset.mediaSubtypes.contains(.photoLive),
+           !["video", "raw"].contains(resourceTypeString(for: resource)),
+           let videoId = database.uploadedImmichId(assetId: asset.localIdentifier, resourceType: "video") {
+            req.setValue(videoId, forHTTPHeaderField: "X-Live-Photo-Video-Id")
+        }
+
         return req
     }
 
@@ -1229,11 +1250,34 @@ final class BackgroundUploadExtensionCore {
 
     private func shouldUpload(_ resource: PHAssetResource) -> Bool {
         switch resource.type {
-        case .photo, .fullSizePhoto, .video, .fullSizeVideo, .alternatePhoto:
+        case .photo, .fullSizePhoto, .video, .fullSizeVideo, .alternatePhoto,
+             .pairedVideo, .fullSizePairedVideo:
             return true
         default:
             return false
         }
+    }
+
+    private static func isLivePhotoVideo(resourceType: String, asset: PHAsset) -> Bool {
+        resourceType == "video" && asset.mediaSubtypes.contains(.photoLive)
+    }
+
+    /// Immich links a Live Photo only when the still is uploaded with its
+    /// paired video's asset ID, and each job runs independently. Schedule the
+    /// video alone first; the still follows in a later run once the video's
+    /// receipt holds that ID.
+    private func livePhotoOrdered(
+        _ pending: [PHAssetResource],
+        asset: PHAsset,
+        videoInFlight: Bool
+    ) -> [PHAssetResource] {
+        guard asset.mediaSubtypes.contains(.photoLive) else { return pending }
+        let videos = pending.filter { resourceTypeString(for: $0) == "video" }
+        // An edited Live Photo also has its rendered video; upload one per asset.
+        if let video = videos.first(where: { $0.type == .fullSizePairedVideo }) ?? videos.first {
+            return [video]
+        }
+        return videoInFlight ? [] : pending
     }
 
     private func resourceTypeString(for resource: PHAssetResource) -> String {

@@ -473,7 +473,10 @@ final class BackgroundUploadDatabase {
         immichId: String,
         fileSize: Int64,
         isDuplicate: Bool,
-        adjustmentVersion: String? = nil
+        adjustmentVersion: String? = nil,
+        // False for a Live Photo's paired video: the asset is not on the
+        // server until its still is, which must still be discovered.
+        marksAssetOnServer: Bool = true
     ) {
         queue.sync {
             let sql = """
@@ -501,7 +504,7 @@ final class BackgroundUploadDatabase {
             }
             
             sqlite3_step(stmt)
-            
+            guard marksAssetOnServer else { return }
             // Per-resource server flags: raw uploads confirm only the raw copy.
             let flagColumn = resourceType == "raw" ? "raw_on_server" : "is_on_server"
             let updateSql = "UPDATE hash_cache SET \(flagColumn) = 1, checked_at = ? WHERE asset_id = ?"
@@ -529,6 +532,21 @@ final class BackgroundUploadDatabase {
             sqlite3_bind_text(stmt, 2, resourceType, -1, SQLITE_TRANSIENT)
             
             return sqlite3_step(stmt) == SQLITE_ROW
+        }
+    }
+
+    /// The Immich asset ID recorded for an uploaded resource, if the server returned one.
+    func uploadedImmichId(assetId: String, resourceType: String) -> String? {
+        queue.sync {
+            let sql = "SELECT immich_id FROM uploaded_assets WHERE asset_id = ? AND resource_type = ? LIMIT 1"
+            var stmt: OpaquePointer?
+            defer { sqlite3_finalize(stmt) }
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+            sqlite3_bind_text(stmt, 1, assetId, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_text(stmt, 2, resourceType, -1, SQLITE_TRANSIENT)
+            guard sqlite3_step(stmt) == SQLITE_ROW, let value = sqlite3_column_text(stmt, 0) else { return nil }
+            let immichId = String(cString: value)
+            return UUID(uuidString: immichId) == nil ? nil : immichId
         }
     }
     
