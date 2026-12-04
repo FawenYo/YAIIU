@@ -30,14 +30,16 @@ type livePhotoPair struct {
 }
 
 // livePhotoPairFromRequest scopes the client's pair key to its credentials so
-// different users' identifiers can never meet.
+// different users' identifiers can never meet, and to the asset version so
+// halves from before and after an edit never pair.
 func livePhotoPairFromRequest(r *http.Request) livePhotoPair {
 	pairKey := r.Header.Get("X-Live-Photo-Pair-Key")
 	role := r.Header.Get("X-Live-Photo-Role")
 	if pairKey == "" || (role != livePhotoRoleVideo && role != livePhotoRoleStill) {
 		return livePhotoPair{}
 	}
-	sum := sha256.Sum256([]byte(r.Header.Get("Authorization") + "\x00" + pairKey))
+	scoped := r.Header.Get("Authorization") + "\x00" + pairKey + "\x00" + r.Header.Get("X-YAIIU-Asset-Version")
+	sum := sha256.Sum256([]byte(scoped))
 	return livePhotoPair{key: hex.EncodeToString(sum[:]), role: role}
 }
 

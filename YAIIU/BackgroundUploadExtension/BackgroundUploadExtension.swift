@@ -971,7 +971,11 @@ final class BackgroundUploadExtensionCore {
                 return
             }
 
-            if fullyOnServer.contains(asset.localIdentifier) {
+            // The still's receipt marks the asset on server, but its paired video
+            // is a separate job that may still fail; keep checking the video.
+            let isLivePhoto = asset.mediaSubtypes.contains(.photoLive)
+            let stillOnServer = fullyOnServer.contains(asset.localIdentifier)
+            if stillOnServer && !isLivePhoto {
                 self.database.removeQueuedAsset(asset.localIdentifier)
                 return
             }
@@ -993,7 +997,8 @@ final class BackgroundUploadExtensionCore {
 
                 let copyOnServer = type == "raw"
                     ? partial.rawConfirmed.contains(asset.localIdentifier)
-                    : partial.primaryConfirmed.contains(asset.localIdentifier)
+                    : (stillOnServer && type != "video")
+                        || partial.primaryConfirmed.contains(asset.localIdentifier)
                 if copyOnServer {
                     continue
                 }

@@ -265,9 +265,16 @@ final class SQLiteConnection {
 
     /// Live Photos whose still was linked on the server to this paired video.
     private func createLivePhotoLinksTable() {
+        // A pre-release build created this table without still_immich_id. Its rows
+        // only skip redundant link requests, so dropping them is safe.
+        let columns = tableColumns("live_photo_links")
+        if !columns.isEmpty && !columns.contains("still_immich_id") {
+            executeStatement("DROP TABLE live_photo_links;")
+        }
         executeStatement("""
         CREATE TABLE IF NOT EXISTS live_photo_links (
             asset_id TEXT PRIMARY KEY NOT NULL,
+            still_immich_id TEXT NOT NULL,
             video_immich_id TEXT NOT NULL,
             linked_at REAL NOT NULL
         );
@@ -593,7 +600,7 @@ final class SQLiteConnection {
             && ["immich_id", "icloud_id", "source_checksum"].allSatisfy(pendingMetadataColumns.contains)
             && ["asset_id", "enqueued_at"].allSatisfy(backgroundUploadQueueColumns.contains)
             && ["bootstrap_token_data", "destination_identity", "updated_at"].allSatisfy(backgroundUploadStateColumns.contains)
-            && ["asset_id", "video_immich_id"].allSatisfy(tableColumns("live_photo_links").contains)
+            && ["asset_id", "still_immich_id", "video_immich_id"].allSatisfy(tableColumns("live_photo_links").contains)
     }
 
     private func tableColumns(_ table: String) -> Set<String> {

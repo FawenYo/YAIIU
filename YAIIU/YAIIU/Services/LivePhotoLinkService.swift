@@ -31,6 +31,7 @@ actor LivePhotoLinkService {
                 )
                 DatabaseManager.shared.recordLivePhotoLink(
                     localIdentifier: pair.localIdentifier,
+                    stillId: pair.stillId,
                     videoId: pair.videoId
                 )
                 linked += 1

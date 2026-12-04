@@ -76,8 +76,8 @@ final class DatabaseManager {
         uploadRepo.unlinkedLivePhotoPairs()
     }
 
-    func recordLivePhotoLink(localIdentifier: String, videoId: String) {
-        uploadRepo.recordLivePhotoLink(localIdentifier: localIdentifier, videoId: videoId)
+    func recordLivePhotoLink(localIdentifier: String, stillId: String, videoId: String) {
+        uploadRepo.recordLivePhotoLink(localIdentifier: localIdentifier, stillId: stillId, videoId: videoId)
     }
     
     func deleteUploadRecord(for localIdentifier: String) {

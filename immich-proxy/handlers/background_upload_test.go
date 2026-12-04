@@ -134,3 +134,25 @@ func TestLivePhotoPairsAreScopedToCredentials(t *testing.T) {
 		t.Fatalf("another user's still linked to video %q", got)
 	}
 }
+
+func TestLivePhotoPairsAreScopedToAssetVersion(t *testing.T) {
+	fake, immich := newFakeImmich(t)
+	defer immich.Close()
+	handler := BackgroundUploadHandler(immich.URL)
+
+	upload := func(filename, role, version string) {
+		req := httptest.NewRequest(http.MethodPost, "/api/assets/background", strings.NewReader("data"))
+		req.Header.Set("X-Filename", filename)
+		req.Header.Set("Authorization", "Bearer token")
+		req.Header.Set("X-Live-Photo-Pair-Key", "asset-1")
+		req.Header.Set("X-Live-Photo-Role", role)
+		req.Header.Set("X-YAIIU-Asset-Version", version)
+		handler.ServeHTTP(httptest.NewRecorder(), req)
+	}
+	upload("IMG_1.MOV", "video", "v1")
+	<-fake.uploads
+	upload("IMG_1.HEIC", "still", "v2")
+	if got := (<-fake.uploads)["livePhotoVideoId"]; got != "" {
+		t.Fatalf("edited still linked to the pre-edit video %q", got)
+	}
+}

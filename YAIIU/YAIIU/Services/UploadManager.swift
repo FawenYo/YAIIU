@@ -638,7 +638,9 @@ class UploadManager: ObservableObject {
                                     // A duplicate keeps its old fields; LivePhotoLinkService links it later.
                                     if let linkedVideoId, response.duplicate != true {
                                         DatabaseManager.shared.recordLivePhotoLink(
-                                            localIdentifier: localIdentifier, videoId: linkedVideoId
+                                            localIdentifier: localIdentifier,
+                                            stillId: response.id,
+                                            videoId: linkedVideoId
                                         )
                                     }
                                     responseTracker.markCompleted()

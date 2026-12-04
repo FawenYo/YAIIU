@@ -417,7 +417,7 @@ final class UploadRecordRepository {
 
     // MARK: - Live Photo Links
 
-    /// Uploaded Live Photo halves not yet linked to their current video receipt.
+    /// Uploaded Live Photo halves whose current receipts are not the pair last linked.
     /// Only receipts that hold a real Immich ID qualify.
     func unlinkedLivePhotoPairs() -> [(localIdentifier: String, stillId: String, videoId: String)] {
         connection.ensureInitialized()
@@ -428,7 +428,7 @@ final class UploadRecordRepository {
           AND s.resource_type NOT IN ('video', 'raw')
         LEFT JOIN live_photo_links l ON l.asset_id = v.asset_id
         WHERE v.resource_type = 'video'
-          AND (l.asset_id IS NULL OR l.video_immich_id != v.immich_id);
+          AND (l.asset_id IS NULL OR l.video_immich_id != v.immich_id OR l.still_immich_id != s.immich_id);
         """
         var pairs: [(String, String, String)] = []
         connection.dbQueue.sync {
@@ -448,16 +448,20 @@ final class UploadRecordRepository {
         return pairs
     }
 
-    func recordLivePhotoLink(localIdentifier: String, videoId: String) {
+    func recordLivePhotoLink(localIdentifier: String, stillId: String, videoId: String) {
         connection.ensureInitialized()
         connection.dbQueue.sync {
-            let sql = "INSERT OR REPLACE INTO live_photo_links (asset_id, video_immich_id, linked_at) VALUES (?, ?, ?);"
+            let sql = """
+            INSERT OR REPLACE INTO live_photo_links (asset_id, still_immich_id, video_immich_id, linked_at)
+            VALUES (?, ?, ?, ?);
+            """
             var statement: OpaquePointer?
             defer { sqlite3_finalize(statement) }
             guard sqlite3_prepare_v2(connection.db, sql, -1, &statement, nil) == SQLITE_OK else { return }
             sqlite3_bind_text(statement, 1, localIdentifier, -1, Self.transient)
-            sqlite3_bind_text(statement, 2, videoId, -1, Self.transient)
-            sqlite3_bind_double(statement, 3, Date().timeIntervalSince1970)
+            sqlite3_bind_text(statement, 2, stillId, -1, Self.transient)
+            sqlite3_bind_text(statement, 3, videoId, -1, Self.transient)
+            sqlite3_bind_double(statement, 4, Date().timeIntervalSince1970)
             sqlite3_step(statement)
         }
     }
