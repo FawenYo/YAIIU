@@ -473,7 +473,10 @@ final class BackgroundUploadDatabase {
         immichId: String,
         fileSize: Int64,
         isDuplicate: Bool,
-        adjustmentVersion: String? = nil
+        adjustmentVersion: String? = nil,
+        // False for a Live Photo's paired video: the asset is not on the
+        // server until its still is, which must still be discovered.
+        marksAssetOnServer: Bool = true
     ) {
         queue.sync {
             let sql = """
@@ -501,7 +504,7 @@ final class BackgroundUploadDatabase {
             }
             
             sqlite3_step(stmt)
-            
+            guard marksAssetOnServer else { return }
             // Per-resource server flags: raw uploads confirm only the raw copy.
             let flagColumn = resourceType == "raw" ? "raw_on_server" : "is_on_server"
             let updateSql = "UPDATE hash_cache SET \(flagColumn) = 1, checked_at = ? WHERE asset_id = ?"

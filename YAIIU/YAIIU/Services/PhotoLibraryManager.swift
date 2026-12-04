@@ -1686,7 +1686,10 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
                     rawResource = resource
                 }
             } else if isVideo {
-                if videoResource == nil || resource.type == .fullSizeVideo {
+                // Edited assets also list the rendered video; prefer it so an
+                // edited Live Photo still links to the matching motion.
+                if videoResource == nil || resource.type == .fullSizeVideo
+                    || resource.type == .fullSizePairedVideo {
                     videoResource = resource
                 }
             } else if isMainPhoto {

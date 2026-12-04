@@ -415,6 +415,79 @@ final class UploadRecordRepository {
         return mappings
     }
 
+    // MARK: - Live Photo Links
+
+    /// Uploaded Live Photo halves whose current IDs are not the pair last linked.
+    /// The still comes from its receipt or, when it was already on Immich and
+    /// skipped, from the server image matching its cached hash. Only real
+    /// Immich IDs qualify.
+    func unlinkedLivePhotoPairs() -> [(localIdentifier: String, stillId: String, videoId: String)] {
+        connection.ensureInitialized()
+        // Two checksum branches keep idx_server_cache_source_checksum and
+        // idx_server_cache_checksum usable instead of an unindexable COALESCE join.
+        let checksumStill = { (match: String) in """
+            SELECT v.asset_id AS asset_id, s.immich_id AS still_id, v.immich_id AS video_id
+            FROM uploaded_assets v
+            JOIN hash_cache h ON h.asset_id = v.asset_id
+            JOIN server_assets_cache s ON \(match)
+            WHERE v.resource_type = 'video' AND s.asset_type = 'IMAGE' AND s.immich_id != v.immich_id
+              AND NOT EXISTS (
+                SELECT 1 FROM uploaded_assets r
+                WHERE r.asset_id = v.asset_id AND r.resource_type NOT IN ('video', 'raw')
+              )
+            """ }
+        let sql = """
+        SELECT p.asset_id, p.still_id, p.video_id
+        FROM (
+            SELECT s.asset_id AS asset_id, s.immich_id AS still_id, v.immich_id AS video_id
+            FROM uploaded_assets v
+            JOIN uploaded_assets s ON s.asset_id = v.asset_id
+              AND s.resource_type NOT IN ('video', 'raw')
+            WHERE v.resource_type = 'video'
+            UNION
+            \(checksumStill("s.source_checksum = h.sha1_hash"))
+            UNION
+            \(checksumStill("s.checksum = h.sha1_hash AND s.source_checksum IS NULL"))
+        ) p
+        LEFT JOIN live_photo_links l ON l.asset_id = p.asset_id
+        WHERE l.asset_id IS NULL OR l.video_immich_id != p.video_id OR l.still_immich_id != p.still_id;
+        """
+        var pairs: [(String, String, String)] = []
+        connection.dbQueue.sync {
+            var statement: OpaquePointer?
+            defer { sqlite3_finalize(statement) }
+            guard sqlite3_prepare_v2(connection.db, sql, -1, &statement, nil) == SQLITE_OK else { return }
+            while sqlite3_step(statement) == SQLITE_ROW {
+                guard let asset = sqlite3_column_text(statement, 0),
+                      let still = sqlite3_column_text(statement, 1),
+                      let video = sqlite3_column_text(statement, 2) else { continue }
+                let stillId = String(cString: still)
+                let videoId = String(cString: video)
+                guard UUID(uuidString: stillId) != nil, UUID(uuidString: videoId) != nil else { continue }
+                pairs.append((String(cString: asset), stillId, videoId))
+            }
+        }
+        return pairs
+    }
+
+    func recordLivePhotoLink(localIdentifier: String, stillId: String, videoId: String) {
+        connection.ensureInitialized()
+        connection.dbQueue.sync {
+            let sql = """
+            INSERT OR REPLACE INTO live_photo_links (asset_id, still_immich_id, video_immich_id, linked_at)
+            VALUES (?, ?, ?, ?);
+            """
+            var statement: OpaquePointer?
+            defer { sqlite3_finalize(statement) }
+            guard sqlite3_prepare_v2(connection.db, sql, -1, &statement, nil) == SQLITE_OK else { return }
+            sqlite3_bind_text(statement, 1, localIdentifier, -1, Self.transient)
+            sqlite3_bind_text(statement, 2, stillId, -1, Self.transient)
+            sqlite3_bind_text(statement, 3, videoId, -1, Self.transient)
+            sqlite3_bind_double(statement, 4, Date().timeIntervalSince1970)
+            sqlite3_step(statement)
+        }
+    }
+
     // MARK: - Backfill Support
 
     /// Returns a mapping of asset_id → immich_id for all 'unknown' rows that can be resolved

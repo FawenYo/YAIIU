@@ -190,9 +190,11 @@ class ServerAssetSyncService {
             self.syncQueue.sync { self.isSyncing = false }
 
             await MainActor.run { completion(outcome) }
-            if case .success(let result) = outcome,
-               result.upsertedCount > 0 || result.backfilledCount > 0 {
-                Task { await AlbumSyncService.shared.syncIfEnabled() }
+            if case .success(let result) = outcome {
+                if result.upsertedCount > 0 || result.backfilledCount > 0 {
+                    Task { await AlbumSyncService.shared.syncIfEnabled() }
+                }
+                Task { await LivePhotoLinkService.shared.linkPendingPairs(serverURL: serverURL, apiKey: apiKey) }
             }
         }
     }

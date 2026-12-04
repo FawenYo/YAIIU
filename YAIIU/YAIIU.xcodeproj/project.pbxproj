@@ -46,6 +46,7 @@
 		BC4F08F22F04C74C009E5C3E /* ServerAssetSyncService.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC4F08F12F04C74C009E5C3E /* ServerAssetSyncService.swift */; };
 		BC4F08F42F04C75D009E5C3E /* FavoriteSyncService.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC4F08F32F04C75D009E5C3E /* FavoriteSyncService.swift */; };
 		AS0000010000000000000001 /* AlbumSyncService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AS0000020000000000000001 /* AlbumSyncService.swift */; };
+		LP0000010000000000000001 /* LivePhotoLinkService.swift in Sources */ = {isa = PBXBuildFile; fileRef = LP0000020000000000000001 /* LivePhotoLinkService.swift */; };
 		BC7F351D2EFED85E00747537 /* BackgroundUploadExtension.appex in Embed ExtensionKit Extensions */ = {isa = PBXBuildFile; fileRef = BC7F35162EFED85E00747537 /* BackgroundUploadExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		BC7F35272EFED8F200747537 /* BackgroundUploadDatabase.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC7F35242EFED8F200747537 /* BackgroundUploadDatabase.swift */; };
 		BC7F35282EFED8F200747537 /* SharedSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC7F35252EFED8F200747537 /* SharedSettings.swift */; };
@@ -165,6 +166,7 @@
 		BC4F08F12F04C74C009E5C3E /* ServerAssetSyncService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerAssetSyncService.swift; sourceTree = "<group>"; };
 		BC4F08F32F04C75D009E5C3E /* FavoriteSyncService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FavoriteSyncService.swift; sourceTree = "<group>"; };
 		AS0000020000000000000001 /* AlbumSyncService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlbumSyncService.swift; sourceTree = "<group>"; };
+		LP0000020000000000000001 /* LivePhotoLinkService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LivePhotoLinkService.swift; sourceTree = "<group>"; };
 		BC7F35162EFED85E00747537 /* BackgroundUploadExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.extensionkit-extension"; includeInIndex = 0; path = BackgroundUploadExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		BC7F35232EFED87C00747537 /* YAIIU.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = YAIIU.entitlements; sourceTree = "<group>"; };
 		BC7F35242EFED8F200747537 /* BackgroundUploadDatabase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundUploadDatabase.swift; sourceTree = "<group>"; };
@@ -324,6 +326,7 @@
 				BC4F08F12F04C74C009E5C3E /* ServerAssetSyncService.swift */,
 				BC4F08F32F04C75D009E5C3E /* FavoriteSyncService.swift */,
 				AS0000020000000000000001 /* AlbumSyncService.swift */,
+				LP0000020000000000000001 /* LivePhotoLinkService.swift */,
 				CI0000020000000000000001 /* CloudIdSyncService.swift */,
 				A15000020000000000000001 /* CompositeInputStream.swift */,
 				2A00000E0000000000000001 /* ImmichAPIService.swift */,
@@ -644,6 +647,7 @@
 				BC4F08F22F04C74C009E5C3E /* ServerAssetSyncService.swift in Sources */,
 				BC4F08F42F04C75D009E5C3E /* FavoriteSyncService.swift in Sources */,
 				AS0000010000000000000001 /* AlbumSyncService.swift in Sources */,
+				LP0000010000000000000001 /* LivePhotoLinkService.swift in Sources */,
 				2A0000440000000000000001 /* ThumbnailCache.swift in Sources */,
 				2A0000460000000000000001 /* OnboardingImportView.swift in Sources */,
 				2A0000900000000000000001 /* PhotoPermissionView.swift in Sources */,

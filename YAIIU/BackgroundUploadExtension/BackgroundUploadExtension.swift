@@ -420,7 +420,10 @@ final class BackgroundUploadExtensionCore {
                     immichId: immichId ?? "unknown",
                     fileSize: 0,
                     isDuplicate: false,
-                    adjustmentVersion: adjustmentVersion
+                    adjustmentVersion: adjustmentVersion,
+                    marksAssetOnServer: !Self.isLivePhotoVideo(
+                        resourceType: identity.resourceType, asset: currentAsset
+                    )
                 )
                 SharedSettings.shared.lastBackgroundUploadAt = Date()
             }
@@ -968,7 +971,11 @@ final class BackgroundUploadExtensionCore {
                 return
             }
 
-            if fullyOnServer.contains(asset.localIdentifier) {
+            // The still's receipt marks the asset on server, but its paired video
+            // is a separate job that may still fail; keep checking the video.
+            let isLivePhoto = asset.mediaSubtypes.contains(.photoLive)
+            let stillOnServer = fullyOnServer.contains(asset.localIdentifier)
+            if stillOnServer && !isLivePhoto {
                 self.database.removeQueuedAsset(asset.localIdentifier)
                 return
             }
@@ -977,6 +984,7 @@ final class BackgroundUploadExtensionCore {
             let resources = allResources.filter(self.shouldUpload)
             let resourceAvailabilityUnknown = allResources.isEmpty
             var assetHasOutstandingWork = false
+            var assetPending = [PHAssetResource]()
 
             for resource in resources {
                 let type = self.resourceTypeString(for: resource)
@@ -989,7 +997,8 @@ final class BackgroundUploadExtensionCore {
 
                 let copyOnServer = type == "raw"
                     ? partial.rawConfirmed.contains(asset.localIdentifier)
-                    : partial.primaryConfirmed.contains(asset.localIdentifier)
+                    : (stillOnServer && type != "video")
+                        || partial.primaryConfirmed.contains(asset.localIdentifier)
                 if copyOnServer {
                     continue
                 }
@@ -1002,8 +1011,9 @@ final class BackgroundUploadExtensionCore {
                 }
 
                 assetHasOutstandingWork = true
-                pending.append(resource)
+                assetPending.append(resource)
             }
+            pending.append(contentsOf: self.oneLivePhotoVideo(assetPending, asset: asset))
 
             if !assetHasOutstandingWork && !resourceAvailabilityUnknown {
                 self.database.removeQueuedAsset(asset.localIdentifier)
@@ -1073,6 +1083,7 @@ final class BackgroundUploadExtensionCore {
                 self.logDebug("Discovery progress: scanned \(scanned), found \(pending.count) pending")
             }
             let resources = PHAssetResource.assetResources(for: asset)
+            var assetPending = [PHAssetResource]()
             for r in resources where self.shouldUpload(r) {
                 let type = self.resourceTypeString(for: r)
                 let key = "\(asset.localIdentifier)||\(type)"
@@ -1088,9 +1099,10 @@ final class BackgroundUploadExtensionCore {
                     assetId: asset.localIdentifier,
                     resourceType: type
                 ) {
-                    pending.append(r)
+                    assetPending.append(r)
                 }
             }
+            pending.append(contentsOf: self.oneLivePhotoVideo(assetPending, asset: asset))
         }
 
         let enumerate: (PHFetchResult<PHAsset>) -> Void = { fetchResult in
@@ -1222,6 +1234,16 @@ final class BackgroundUploadExtensionCore {
             req.setValue(String(location.coordinate.longitude), forHTTPHeaderField: "X-Longitude")
         }
 
+        // Both halves upload as independent jobs in any order; immich-proxy
+        // links them when the second one arrives.
+        if asset.mediaSubtypes.contains(.photoLive) {
+            let type = resourceTypeString(for: resource)
+            if type != "raw" {
+                req.setValue(asset.localIdentifier, forHTTPHeaderField: "X-Live-Photo-Pair-Key")
+                req.setValue(type == "video" ? "video" : "still", forHTTPHeaderField: "X-Live-Photo-Role")
+            }
+        }
+
         return req
     }
 
@@ -1229,11 +1251,26 @@ final class BackgroundUploadExtensionCore {
 
     private func shouldUpload(_ resource: PHAssetResource) -> Bool {
         switch resource.type {
-        case .photo, .fullSizePhoto, .video, .fullSizeVideo, .alternatePhoto:
+        case .photo, .fullSizePhoto, .video, .fullSizeVideo, .alternatePhoto,
+             .pairedVideo, .fullSizePairedVideo:
             return true
         default:
             return false
         }
+    }
+
+    private static func isLivePhotoVideo(resourceType: String, asset: PHAsset) -> Bool {
+        resourceType == "video" && asset.mediaSubtypes.contains(.photoLive)
+    }
+
+    /// An edited Live Photo has both its original and rendered paired video,
+    /// which share one job key; upload only the rendered one.
+    private func oneLivePhotoVideo(_ pending: [PHAssetResource], asset: PHAsset) -> [PHAssetResource] {
+        guard asset.mediaSubtypes.contains(.photoLive) else { return pending }
+        let videos = pending.filter { resourceTypeString(for: $0) == "video" }
+        guard videos.count > 1 else { return pending }
+        let kept = videos.first { $0.type == .fullSizePairedVideo } ?? videos[0]
+        return pending.filter { resourceTypeString(for: $0) != "video" || $0 === kept }
     }
 
     private func resourceTypeString(for resource: PHAssetResource) -> String {

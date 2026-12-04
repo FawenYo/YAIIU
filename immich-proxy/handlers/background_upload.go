@@ -62,7 +62,9 @@ type BackgroundUploadRequest struct {
 	Latitude       string `json:"latitude,omitempty"`
 	Longitude      string `json:"longitude,omitempty"`
 	TimezoneOffset string `json:"timezoneOffset,omitempty"`
-	SourceChecksum string `json:"-"`
+	// Set from the pairing store when this still's paired video already uploaded.
+	LivePhotoVideoID string `json:"livePhotoVideoId,omitempty"`
+	SourceChecksum   string `json:"-"`
 }
 
 // MobileAppMetadata represents the metadata value for mobile-app key
@@ -83,7 +85,10 @@ type RemoteAssetMetadataItem struct {
 
 // BackgroundUploadResponse represents the response from Immich server
 type BackgroundUploadResponse struct {
-	ID        string `json:"id"`
+	ID string `json:"id"`
+	// Current Immich servers report "created", "replaced" or "duplicate";
+	// older ones sent a boolean.
+	Status    string `json:"status"`
 	Duplicate bool   `json:"duplicate"`
 }
 
@@ -93,6 +98,7 @@ const immichAssetIDHeader = "X-YAIIU-Immich-Asset-Id"
 // This endpoint receives raw photo/video data and converts it to
 // the multipart/form-data format expected by Immich
 func BackgroundUploadHandler(immichServerURL string) http.HandlerFunc {
+	pairs := newLivePhotoPairs(livePhotoPairTTL)
 	return func(w http.ResponseWriter, r *http.Request) {
 		clientIP := GetClientIP(r)
 
@@ -165,6 +171,11 @@ func BackgroundUploadHandler(immichServerURL string) http.HandlerFunc {
 			log.Printf("[%s] Added EXIF OffsetTimeOriginal=%s", clientIP, metadata.TimezoneOffset)
 		}
 
+		pair := livePhotoPairFromRequest(r)
+		if pair.role == livePhotoRoleStill {
+			metadata.LivePhotoVideoID = pairs.videoID(pair.key)
+		}
+
 		// Create multipart form data for Immich
 		body, contentType, err := createMultipartRequest(metadata, photoData)
 		if err != nil {
@@ -218,6 +229,10 @@ func BackgroundUploadHandler(immichServerURL string) http.HandlerFunc {
 				log.Printf("[%s] Failed to parse Immich upload response: %v", clientIP, err)
 			} else if uploadResponse.ID != "" {
 				w.Header().Set(immichAssetIDHeader, uploadResponse.ID)
+				// Immich ignores livePhotoVideoId on a duplicate still.
+				duplicate := uploadResponse.Duplicate || uploadResponse.Status == "duplicate"
+				linkedAtUpload := metadata.LivePhotoVideoID != "" && !duplicate
+				defer pairs.complete(pair, uploadResponse.ID, linkedAtUpload, immichServerURL, r.Header.Get("Authorization"), clientIP)
 			}
 		}
 
@@ -329,6 +344,9 @@ func createMultipartRequest(metadata BackgroundUploadRequest, photoData []byte) 
 		"fileCreatedAt":  metadata.FileCreatedAt,
 		"fileModifiedAt": metadata.FileModifiedAt,
 		"isFavorite":     metadata.IsFavorite,
+	}
+	if metadata.LivePhotoVideoID != "" {
+		fields["livePhotoVideoId"] = metadata.LivePhotoVideoID
 	}
 
 	for key, value := range fields {
