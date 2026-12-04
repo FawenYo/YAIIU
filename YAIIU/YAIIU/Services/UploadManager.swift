@@ -632,11 +632,11 @@ class UploadManager: ObservableObject {
                                         filename: filename,
                                         immichId: response.id,
                                         fileSize: uploadedFileSize,
-                                        isDuplicate: response.duplicate ?? false,
+                                        isDuplicate: response.isDuplicate,
                                         isFavorite: metadata.isFavorite
                                     )
                                     // A duplicate keeps its old fields; LivePhotoLinkService links it later.
-                                    if let linkedVideoId, response.duplicate != true {
+                                    if let linkedVideoId, !response.isDuplicate {
                                         DatabaseManager.shared.recordLivePhotoLink(
                                             localIdentifier: localIdentifier,
                                             stillId: response.id,

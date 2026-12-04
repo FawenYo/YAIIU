@@ -85,7 +85,10 @@ type RemoteAssetMetadataItem struct {
 
 // BackgroundUploadResponse represents the response from Immich server
 type BackgroundUploadResponse struct {
-	ID        string `json:"id"`
+	ID string `json:"id"`
+	// Current Immich servers report "created", "replaced" or "duplicate";
+	// older ones sent a boolean.
+	Status    string `json:"status"`
 	Duplicate bool   `json:"duplicate"`
 }
 
@@ -227,7 +230,8 @@ func BackgroundUploadHandler(immichServerURL string) http.HandlerFunc {
 			} else if uploadResponse.ID != "" {
 				w.Header().Set(immichAssetIDHeader, uploadResponse.ID)
 				// Immich ignores livePhotoVideoId on a duplicate still.
-				linkedAtUpload := metadata.LivePhotoVideoID != "" && !uploadResponse.Duplicate
+				duplicate := uploadResponse.Duplicate || uploadResponse.Status == "duplicate"
+				linkedAtUpload := metadata.LivePhotoVideoID != "" && !duplicate
 				defer pairs.complete(pair, uploadResponse.ID, linkedAtUpload, immichServerURL, r.Header.Get("Authorization"), clientIP)
 			}
 		}

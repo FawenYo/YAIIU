@@ -1408,12 +1408,12 @@ struct LoginResponse: Codable {
 
 struct UploadResponse: Codable {
     let id: String
+    /// Current Immich servers report "created", "replaced" or "duplicate".
+    let status: String?
+    /// Older servers sent a boolean instead of `status`.
     let duplicate: Bool?
-    
-    enum CodingKeys: String, CodingKey {
-        case id
-        case duplicate
-    }
+
+    var isDuplicate: Bool { status == "duplicate" || duplicate == true }
 }
 
 struct UserInfo: Codable {
@@ -1645,7 +1645,7 @@ extension ImmichAPIService: URLSessionTaskDelegate, URLSessionDataDelegate {
         do {
             let uploadResponse = try JSONDecoder().decode(UploadResponse.self, from: delegate.responseData)
             
-            if uploadResponse.duplicate == true {
+            if uploadResponse.isDuplicate {
                 logDebug("Upload completed (duplicate): \(delegate.filename), immichId: \(uploadResponse.id)", category: .api)
             } else {
                 logDebug("Upload completed: \(delegate.filename), immichId: \(uploadResponse.id)", category: .api)
