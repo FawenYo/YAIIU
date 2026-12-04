@@ -404,6 +404,16 @@ final class BackgroundUploadDatabase {
         }
     }
 
+    // PhotoKit discards every upload job when the extension is disabled. Rows left
+    // in-flight would keep their assets excluded from discovery after re-enabling.
+    func clearUnfinishedJobs() -> Int {
+        queue.sync {
+            let sql = "DELETE FROM upload_jobs WHERE status IN ('pending', 'uploading', 'failed')"
+            guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { return 0 }
+            return Int(sqlite3_changes(db))
+        }
+    }
+
     // Removes a tracking row entirely so createOrUpdateJob can re-insert it for a
     // replacement job; a completed-status row would be skipped by the upsert and a
     // failed-status row would keep the resource classified as inflight.
