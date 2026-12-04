@@ -11,7 +11,7 @@ final class SQLiteConnection {
     private var isInitialized = false
     private let initLock = NSLock()
     
-    private static let schemaVersion = 14
+    private static let schemaVersion = 15
     
     private init(databasePath: String? = nil) {
         dbQueue.async { [weak self] in
@@ -107,6 +107,7 @@ final class SQLiteConnection {
         createBackgroundUploadStateTable()
         createLocalPhotoInventoryTables()
         createPendingServerAssetMetadataTable()
+        createLivePhotoLinksTable()
         createIndexes()
     }
     
@@ -262,6 +263,17 @@ final class SQLiteConnection {
         """)
     }
 
+    /// Live Photos whose still was linked on the server to this paired video.
+    private func createLivePhotoLinksTable() {
+        executeStatement("""
+        CREATE TABLE IF NOT EXISTS live_photo_links (
+            asset_id TEXT PRIMARY KEY NOT NULL,
+            video_immich_id TEXT NOT NULL,
+            linked_at REAL NOT NULL
+        );
+        """)
+    }
+
     private func createLocalPhotoInventoryTables() {
         executeStatement("""
             CREATE TABLE IF NOT EXISTS local_photo_assets (
@@ -333,6 +345,7 @@ final class SQLiteConnection {
             if currentVersion < 12 { createLocalPhotoInventoryTables() }
             if currentVersion < 13 { createPendingServerAssetMetadataTable() }
             if currentVersion < 14 { migrateToV14() }
+            if currentVersion < 15 { createLivePhotoLinksTable() }
 
             guard hasSchemaColumnsForCurrentVersion() else {
                 logError("Database migration incomplete; retaining schema version \(currentVersion)", category: .database)
@@ -580,6 +593,7 @@ final class SQLiteConnection {
             && ["immich_id", "icloud_id", "source_checksum"].allSatisfy(pendingMetadataColumns.contains)
             && ["asset_id", "enqueued_at"].allSatisfy(backgroundUploadQueueColumns.contains)
             && ["bootstrap_token_data", "destination_identity", "updated_at"].allSatisfy(backgroundUploadStateColumns.contains)
+            && ["asset_id", "video_immich_id"].allSatisfy(tableColumns("live_photo_links").contains)
     }
 
     private func tableColumns(_ table: String) -> Set<String> {

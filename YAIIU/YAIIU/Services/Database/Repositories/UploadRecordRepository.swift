@@ -415,6 +415,53 @@ final class UploadRecordRepository {
         return mappings
     }
 
+    // MARK: - Live Photo Links
+
+    /// Uploaded Live Photo halves not yet linked to their current video receipt.
+    /// Only receipts that hold a real Immich ID qualify.
+    func unlinkedLivePhotoPairs() -> [(localIdentifier: String, stillId: String, videoId: String)] {
+        connection.ensureInitialized()
+        let sql = """
+        SELECT s.asset_id, s.immich_id, v.immich_id
+        FROM uploaded_assets v
+        JOIN uploaded_assets s ON s.asset_id = v.asset_id
+          AND s.resource_type NOT IN ('video', 'raw')
+        LEFT JOIN live_photo_links l ON l.asset_id = v.asset_id
+        WHERE v.resource_type = 'video'
+          AND (l.asset_id IS NULL OR l.video_immich_id != v.immich_id);
+        """
+        var pairs: [(String, String, String)] = []
+        connection.dbQueue.sync {
+            var statement: OpaquePointer?
+            defer { sqlite3_finalize(statement) }
+            guard sqlite3_prepare_v2(connection.db, sql, -1, &statement, nil) == SQLITE_OK else { return }
+            while sqlite3_step(statement) == SQLITE_ROW {
+                guard let asset = sqlite3_column_text(statement, 0),
+                      let still = sqlite3_column_text(statement, 1),
+                      let video = sqlite3_column_text(statement, 2) else { continue }
+                let stillId = String(cString: still)
+                let videoId = String(cString: video)
+                guard UUID(uuidString: stillId) != nil, UUID(uuidString: videoId) != nil else { continue }
+                pairs.append((String(cString: asset), stillId, videoId))
+            }
+        }
+        return pairs
+    }
+
+    func recordLivePhotoLink(localIdentifier: String, videoId: String) {
+        connection.ensureInitialized()
+        connection.dbQueue.sync {
+            let sql = "INSERT OR REPLACE INTO live_photo_links (asset_id, video_immich_id, linked_at) VALUES (?, ?, ?);"
+            var statement: OpaquePointer?
+            defer { sqlite3_finalize(statement) }
+            guard sqlite3_prepare_v2(connection.db, sql, -1, &statement, nil) == SQLITE_OK else { return }
+            sqlite3_bind_text(statement, 1, localIdentifier, -1, Self.transient)
+            sqlite3_bind_text(statement, 2, videoId, -1, Self.transient)
+            sqlite3_bind_double(statement, 3, Date().timeIntervalSince1970)
+            sqlite3_step(statement)
+        }
+    }
+
     // MARK: - Backfill Support
 
     /// Returns a mapping of asset_id → immich_id for all 'unknown' rows that can be resolved

@@ -42,36 +42,95 @@ func TestBackgroundUploadReturnsImmichAssetIDHeader(t *testing.T) {
 	}
 }
 
-func TestBackgroundUploadForwardsLivePhotoVideoID(t *testing.T) {
-	fieldsByRequest := make(chan map[string]string, 2)
-	immich := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// fakeImmich assigns IDs from the upload filename and records link requests.
+type fakeImmich struct {
+	uploads chan map[string]string
+	links   chan string
+}
+
+func newFakeImmich(t *testing.T) (*fakeImmich, *httptest.Server) {
+	fake := &fakeImmich{uploads: make(chan map[string]string, 4), links: make(chan string, 4)}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			body, _ := io.ReadAll(r.Body)
+			fake.links <- r.URL.Path + " " + string(body)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		if err := r.ParseMultipartForm(1 << 20); err != nil {
 			t.Errorf("parse multipart: %v", err)
+			return
 		}
 		fields := map[string]string{}
 		for key, values := range r.MultipartForm.Value {
 			fields[key] = values[0]
 		}
-		fieldsByRequest <- fields
+		fields["filename"] = r.MultipartForm.File["assetData"][0].Filename
+		fake.uploads <- fields
 		w.WriteHeader(http.StatusCreated)
-		_, _ = io.WriteString(w, `{"id":"photo","duplicate":false}`)
+		_, _ = io.WriteString(w, `{"id":"id-`+fields["filename"]+`","duplicate":false}`)
 	}))
+	return fake, server
+}
+
+func uploadLivePhotoHalf(handler http.HandlerFunc, filename, role string) {
+	req := httptest.NewRequest(http.MethodPost, "/api/assets/background", strings.NewReader("data"))
+	req.Header.Set("X-Filename", filename)
+	req.Header.Set("Authorization", "Bearer token")
+	req.Header.Set("X-Live-Photo-Pair-Key", "asset-1")
+	req.Header.Set("X-Live-Photo-Role", role)
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+}
+
+func TestLivePhotoVideoFirstLinksStillAtUpload(t *testing.T) {
+	fake, immich := newFakeImmich(t)
 	defer immich.Close()
+	handler := BackgroundUploadHandler(immich.URL)
 
-	for _, videoID := range []string{"0b3c3d4e-video", ""} {
-		req := httptest.NewRequest(http.MethodPost, "/api/assets/background", strings.NewReader("still"))
-		req.Header.Set("X-Filename", "IMG_0001.HEIC")
-		if videoID != "" {
-			req.Header.Set("X-Live-Photo-Video-Id", videoID)
-		}
-		BackgroundUploadHandler(immich.URL).ServeHTTP(httptest.NewRecorder(), req)
+	uploadLivePhotoHalf(handler, "IMG_1.MOV", "video")
+	if got := (<-fake.uploads)["livePhotoVideoId"]; got != "" {
+		t.Fatalf("video sent livePhotoVideoId %q", got)
+	}
+	uploadLivePhotoHalf(handler, "IMG_1.HEIC", "still")
+	if got := (<-fake.uploads)["livePhotoVideoId"]; got != "id-IMG_1.MOV" {
+		t.Fatalf("still livePhotoVideoId = %q", got)
+	}
+	if len(fake.links) != 0 {
+		t.Fatalf("unexpected link request: %s", <-fake.links)
+	}
+}
 
-		value, present := (<-fieldsByRequest)["livePhotoVideoId"]
-		if videoID == "" && present {
-			t.Fatalf("livePhotoVideoId sent without header: %q", value)
-		}
-		if videoID != "" && value != videoID {
-			t.Fatalf("livePhotoVideoId = %q, want %q", value, videoID)
-		}
+func TestLivePhotoStillFirstLinksAfterVideo(t *testing.T) {
+	fake, immich := newFakeImmich(t)
+	defer immich.Close()
+	handler := BackgroundUploadHandler(immich.URL)
+
+	uploadLivePhotoHalf(handler, "IMG_1.HEIC", "still")
+	if got := (<-fake.uploads)["livePhotoVideoId"]; got != "" {
+		t.Fatalf("still sent livePhotoVideoId %q before video", got)
+	}
+	uploadLivePhotoHalf(handler, "IMG_1.MOV", "video")
+	<-fake.uploads
+	want := `/api/assets/id-IMG_1.HEIC {"livePhotoVideoId":"id-IMG_1.MOV"}`
+	if got := <-fake.links; got != want {
+		t.Fatalf("link = %q, want %q", got, want)
+	}
+}
+
+func TestLivePhotoPairsAreScopedToCredentials(t *testing.T) {
+	fake, immich := newFakeImmich(t)
+	defer immich.Close()
+	handler := BackgroundUploadHandler(immich.URL)
+
+	uploadLivePhotoHalf(handler, "IMG_1.MOV", "video")
+	<-fake.uploads
+	req := httptest.NewRequest(http.MethodPost, "/api/assets/background", strings.NewReader("data"))
+	req.Header.Set("X-Filename", "IMG_1.HEIC")
+	req.Header.Set("Authorization", "Bearer other-user")
+	req.Header.Set("X-Live-Photo-Pair-Key", "asset-1")
+	req.Header.Set("X-Live-Photo-Role", "still")
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+	if got := (<-fake.uploads)["livePhotoVideoId"]; got != "" {
+		t.Fatalf("another user's still linked to video %q", got)
 	}
 }

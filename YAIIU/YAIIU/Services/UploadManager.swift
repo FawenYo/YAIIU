@@ -582,6 +582,7 @@ class UploadManager: ObservableObject {
                     let isLastResource = (index + 1 == totalResources)
                     let pairedVideoResponse = metadata.isLivePhoto && resourceType == "video"
                         ? PairedVideoResponse() : nil
+                    let linkedVideoId = resourceType == "raw" ? nil : livePhotoVideoId
 
                     await MainActor.run {
                         // Each resource (including RAW partners) has its own
@@ -606,7 +607,7 @@ class UploadManager: ObservableObject {
                             iCloudId: metadata.iCloudId,
                             latitude: metadata.latitude,
                             longitude: metadata.longitude,
-                            livePhotoVideoId: resourceType == "raw" ? nil : livePhotoVideoId,
+                            livePhotoVideoId: linkedVideoId,
                             progressHandler: { progress in
                                 let baseProgress = Double(currentIndex) / Double(totalResources)
                                 let resourceProgress = progress / Double(totalResources)
@@ -634,6 +635,12 @@ class UploadManager: ObservableObject {
                                         isDuplicate: response.duplicate ?? false,
                                         isFavorite: metadata.isFavorite
                                     )
+                                    // A duplicate keeps its old fields; LivePhotoLinkService links it later.
+                                    if let linkedVideoId, response.duplicate != true {
+                                        DatabaseManager.shared.recordLivePhotoLink(
+                                            localIdentifier: localIdentifier, videoId: linkedVideoId
+                                        )
+                                    }
                                     responseTracker.markCompleted()
                                     pairedVideoResponse?.resolve(response.id)
                                 case .failure(let error):

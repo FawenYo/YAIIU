@@ -1008,11 +1008,7 @@ final class BackgroundUploadExtensionCore {
                 assetHasOutstandingWork = true
                 assetPending.append(resource)
             }
-            pending.append(contentsOf: self.livePhotoOrdered(
-                assetPending,
-                asset: asset,
-                videoInFlight: inflightKeys.contains("\(asset.localIdentifier)||video")
-            ))
+            pending.append(contentsOf: self.oneLivePhotoVideo(assetPending, asset: asset))
 
             if !assetHasOutstandingWork && !resourceAvailabilityUnknown {
                 self.database.removeQueuedAsset(asset.localIdentifier)
@@ -1101,11 +1097,7 @@ final class BackgroundUploadExtensionCore {
                     assetPending.append(r)
                 }
             }
-            pending.append(contentsOf: self.livePhotoOrdered(
-                assetPending,
-                asset: asset,
-                videoInFlight: inflightKeys.contains("\(asset.localIdentifier)||video")
-            ))
+            pending.append(contentsOf: self.oneLivePhotoVideo(assetPending, asset: asset))
         }
 
         let enumerate: (PHFetchResult<PHAsset>) -> Void = { fetchResult in
@@ -1237,10 +1229,14 @@ final class BackgroundUploadExtensionCore {
             req.setValue(String(location.coordinate.longitude), forHTTPHeaderField: "X-Longitude")
         }
 
-        if asset.mediaSubtypes.contains(.photoLive),
-           !["video", "raw"].contains(resourceTypeString(for: resource)),
-           let videoId = database.uploadedImmichId(assetId: asset.localIdentifier, resourceType: "video") {
-            req.setValue(videoId, forHTTPHeaderField: "X-Live-Photo-Video-Id")
+        // Both halves upload as independent jobs in any order; immich-proxy
+        // links them when the second one arrives.
+        if asset.mediaSubtypes.contains(.photoLive) {
+            let type = resourceTypeString(for: resource)
+            if type != "raw" {
+                req.setValue(asset.localIdentifier, forHTTPHeaderField: "X-Live-Photo-Pair-Key")
+                req.setValue(type == "video" ? "video" : "still", forHTTPHeaderField: "X-Live-Photo-Role")
+            }
         }
 
         return req
@@ -1262,22 +1258,14 @@ final class BackgroundUploadExtensionCore {
         resourceType == "video" && asset.mediaSubtypes.contains(.photoLive)
     }
 
-    /// Immich links a Live Photo only when the still is uploaded with its
-    /// paired video's asset ID, and each job runs independently. Schedule the
-    /// video alone first; the still follows in a later run once the video's
-    /// receipt holds that ID.
-    private func livePhotoOrdered(
-        _ pending: [PHAssetResource],
-        asset: PHAsset,
-        videoInFlight: Bool
-    ) -> [PHAssetResource] {
+    /// An edited Live Photo has both its original and rendered paired video,
+    /// which share one job key; upload only the rendered one.
+    private func oneLivePhotoVideo(_ pending: [PHAssetResource], asset: PHAsset) -> [PHAssetResource] {
         guard asset.mediaSubtypes.contains(.photoLive) else { return pending }
         let videos = pending.filter { resourceTypeString(for: $0) == "video" }
-        // An edited Live Photo also has its rendered video; upload one per asset.
-        if let video = videos.first(where: { $0.type == .fullSizePairedVideo }) ?? videos.first {
-            return [video]
-        }
-        return videoInFlight ? [] : pending
+        guard videos.count > 1 else { return pending }
+        let kept = videos.first { $0.type == .fullSizePairedVideo } ?? videos[0]
+        return pending.filter { resourceTypeString(for: $0) != "video" || $0 === kept }
     }
 
     private func resourceTypeString(for resource: PHAssetResource) -> String {

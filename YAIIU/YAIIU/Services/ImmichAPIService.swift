@@ -628,6 +628,29 @@ class ImmichAPIService: NSObject {
         }
     }
     
+    /// Links an uploaded still to its paired video so Immich shows one Live Photo.
+    func linkLivePhoto(stillId: String, videoId: String, serverURL: String, apiKey: String) async throws {
+        guard let url = URL(string: "\(serverURL)/api/assets/\(stillId)") else {
+            throw ImmichAPIError.invalidURL
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = 30
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["livePhotoVideoId": videoId])
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw ImmichAPIError.invalidResponse
+        }
+        guard httpResponse.statusCode == 200 else {
+            let message = String(data: data, encoding: .utf8) ?? "Unknown error"
+            throw ImmichAPIError.serverError(statusCode: httpResponse.statusCode, message: message)
+        }
+    }
+
     func updateAssetsFavorite(assetIds: [String], isFavorite: Bool, serverURL: String, apiKey: String) async throws {
         guard !assetIds.isEmpty else {
             logDebug("No assets to update favorite status", category: .api)

@@ -62,7 +62,7 @@ type BackgroundUploadRequest struct {
 	Latitude       string `json:"latitude,omitempty"`
 	Longitude      string `json:"longitude,omitempty"`
 	TimezoneOffset string `json:"timezoneOffset,omitempty"`
-	// Immich ID of an already uploaded paired video; links this still as a Live Photo.
+	// Set from the pairing store when this still's paired video already uploaded.
 	LivePhotoVideoID string `json:"livePhotoVideoId,omitempty"`
 	SourceChecksum   string `json:"-"`
 }
@@ -95,6 +95,7 @@ const immichAssetIDHeader = "X-YAIIU-Immich-Asset-Id"
 // This endpoint receives raw photo/video data and converts it to
 // the multipart/form-data format expected by Immich
 func BackgroundUploadHandler(immichServerURL string) http.HandlerFunc {
+	pairs := newLivePhotoPairs(livePhotoPairTTL)
 	return func(w http.ResponseWriter, r *http.Request) {
 		clientIP := GetClientIP(r)
 
@@ -167,6 +168,11 @@ func BackgroundUploadHandler(immichServerURL string) http.HandlerFunc {
 			log.Printf("[%s] Added EXIF OffsetTimeOriginal=%s", clientIP, metadata.TimezoneOffset)
 		}
 
+		pair := livePhotoPairFromRequest(r)
+		if pair.role == livePhotoRoleStill {
+			metadata.LivePhotoVideoID = pairs.videoID(pair.key)
+		}
+
 		// Create multipart form data for Immich
 		body, contentType, err := createMultipartRequest(metadata, photoData)
 		if err != nil {
@@ -220,6 +226,9 @@ func BackgroundUploadHandler(immichServerURL string) http.HandlerFunc {
 				log.Printf("[%s] Failed to parse Immich upload response: %v", clientIP, err)
 			} else if uploadResponse.ID != "" {
 				w.Header().Set(immichAssetIDHeader, uploadResponse.ID)
+				// Immich ignores livePhotoVideoId on a duplicate still.
+				linkedAtUpload := metadata.LivePhotoVideoID != "" && !uploadResponse.Duplicate
+				defer pairs.complete(pair, uploadResponse.ID, linkedAtUpload, immichServerURL, r.Header.Get("Authorization"), clientIP)
 			}
 		}
 
@@ -239,18 +248,17 @@ func BackgroundUploadHandler(immichServerURL string) http.HandlerFunc {
 func extractMetadata(r *http.Request) BackgroundUploadRequest {
 	// Try to get metadata from custom headers first
 	metadata := BackgroundUploadRequest{
-		DeviceAssetID:    r.Header.Get("X-Device-Asset-Id"),
-		DeviceID:         r.Header.Get("X-Device-Id"),
-		FileCreatedAt:    r.Header.Get("X-File-Created-At"),
-		FileModifiedAt:   r.Header.Get("X-File-Modified-At"),
-		IsFavorite:       r.Header.Get("X-Is-Favorite"),
-		Filename:         r.Header.Get("X-Filename"),
-		ContentType:      r.Header.Get("X-Content-Type"),
-		ICloudId:         r.Header.Get("X-iCloud-Id"),
-		Latitude:         r.Header.Get("X-Latitude"),
-		Longitude:        r.Header.Get("X-Longitude"),
-		TimezoneOffset:   r.Header.Get("X-Timezone-Offset"),
-		LivePhotoVideoID: r.Header.Get("X-Live-Photo-Video-Id"),
+		DeviceAssetID:  r.Header.Get("X-Device-Asset-Id"),
+		DeviceID:       r.Header.Get("X-Device-Id"),
+		FileCreatedAt:  r.Header.Get("X-File-Created-At"),
+		FileModifiedAt: r.Header.Get("X-File-Modified-At"),
+		IsFavorite:     r.Header.Get("X-Is-Favorite"),
+		Filename:       r.Header.Get("X-Filename"),
+		ContentType:    r.Header.Get("X-Content-Type"),
+		ICloudId:       r.Header.Get("X-iCloud-Id"),
+		Latitude:       r.Header.Get("X-Latitude"),
+		Longitude:      r.Header.Get("X-Longitude"),
+		TimezoneOffset: r.Header.Get("X-Timezone-Offset"),
 	}
 
 	// Fall back to query parameters if headers are not set
