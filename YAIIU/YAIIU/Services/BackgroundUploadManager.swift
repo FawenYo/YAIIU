@@ -109,6 +109,7 @@ class BackgroundUploadManager: ObservableObject {
 
         // Skip a redundant disable call when PhotoKit already reports it disabled.
         guard library.uploadJobExtensionEnabled else {
+            clearUnfinishedJobs()
             await MainActor.run {
                 self.isEnabled = false
                 self.sharedSettings.backgroundUploadEnabled = false
@@ -124,7 +125,7 @@ class BackgroundUploadManager: ObservableObject {
             } else {
                 try library.setUploadJobExtensionEnabled(false)
             }
-
+            clearUnfinishedJobs()
             await MainActor.run {
                 self.isEnabled = false
                 self.sharedSettings.backgroundUploadEnabled = false
@@ -139,6 +140,13 @@ class BackgroundUploadManager: ObservableObject {
             }
             logError("Failed to disable background upload extension: \(error.localizedDescription)", category: .upload)
             throw error
+        }
+    }
+
+    private func clearUnfinishedJobs() {
+        let cleared = database.clearUnfinishedJobs()
+        if cleared > 0 {
+            logInfo("Cleared \(cleared) unfinished background upload job record(s)", category: .upload)
         }
     }
     
