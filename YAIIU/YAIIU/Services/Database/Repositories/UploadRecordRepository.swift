@@ -417,18 +417,40 @@ final class UploadRecordRepository {
 
     // MARK: - Live Photo Links
 
-    /// Uploaded Live Photo halves whose current receipts are not the pair last linked.
-    /// Only receipts that hold a real Immich ID qualify.
+    /// Uploaded Live Photo halves whose current IDs are not the pair last linked.
+    /// The still comes from its receipt or, when it was already on Immich and
+    /// skipped, from the server image matching its cached hash. Only real
+    /// Immich IDs qualify.
     func unlinkedLivePhotoPairs() -> [(localIdentifier: String, stillId: String, videoId: String)] {
         connection.ensureInitialized()
+        // Two checksum branches keep idx_server_cache_source_checksum and
+        // idx_server_cache_checksum usable instead of an unindexable COALESCE join.
+        let checksumStill = { (match: String) in """
+            SELECT v.asset_id AS asset_id, s.immich_id AS still_id, v.immich_id AS video_id
+            FROM uploaded_assets v
+            JOIN hash_cache h ON h.asset_id = v.asset_id
+            JOIN server_assets_cache s ON \(match)
+            WHERE v.resource_type = 'video' AND s.asset_type = 'IMAGE' AND s.immich_id != v.immich_id
+              AND NOT EXISTS (
+                SELECT 1 FROM uploaded_assets r
+                WHERE r.asset_id = v.asset_id AND r.resource_type NOT IN ('video', 'raw')
+              )
+            """ }
         let sql = """
-        SELECT s.asset_id, s.immich_id, v.immich_id
-        FROM uploaded_assets v
-        JOIN uploaded_assets s ON s.asset_id = v.asset_id
-          AND s.resource_type NOT IN ('video', 'raw')
-        LEFT JOIN live_photo_links l ON l.asset_id = v.asset_id
-        WHERE v.resource_type = 'video'
-          AND (l.asset_id IS NULL OR l.video_immich_id != v.immich_id OR l.still_immich_id != s.immich_id);
+        SELECT p.asset_id, p.still_id, p.video_id
+        FROM (
+            SELECT s.asset_id AS asset_id, s.immich_id AS still_id, v.immich_id AS video_id
+            FROM uploaded_assets v
+            JOIN uploaded_assets s ON s.asset_id = v.asset_id
+              AND s.resource_type NOT IN ('video', 'raw')
+            WHERE v.resource_type = 'video'
+            UNION
+            \(checksumStill("s.source_checksum = h.sha1_hash"))
+            UNION
+            \(checksumStill("s.checksum = h.sha1_hash AND s.source_checksum IS NULL"))
+        ) p
+        LEFT JOIN live_photo_links l ON l.asset_id = p.asset_id
+        WHERE l.asset_id IS NULL OR l.video_immich_id != p.video_id OR l.still_immich_id != p.still_id;
         """
         var pairs: [(String, String, String)] = []
         connection.dbQueue.sync {
