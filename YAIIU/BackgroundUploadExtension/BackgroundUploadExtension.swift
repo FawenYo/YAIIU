@@ -932,10 +932,53 @@ final class BackgroundUploadExtensionCore {
     // extension without a crash report when a run overruns its execution budget.
     private let discoveryTimeBudget: TimeInterval = 20
 
+    // A library-wide PhotoKit update (for example after an iOS update) can leave
+    // most of the library queued. The per-asset scan below reaches only a few
+    // hundred of the oldest rows per run, so drop rows already settled on the
+    // server in bulk first, in the same order.
+    private let queuePruneTimeBudget: TimeInterval = 8
+    private let queuePruneBatchSize = 1000
+
+    private func pruneQueuedAssetsOnServer() throws {
+        let deadline = Date().addingTimeInterval(queuePruneTimeBudget)
+        var cursor: (enqueuedAt: Double, assetId: String)?
+        var removed = 0
+        while !isCancelled, Date() < deadline {
+            let candidates = try database.getQueuedAssetsOnServer(after: cursor, limit: queuePruneBatchSize)
+            guard let last = candidates.last else { break }
+            cursor = (last.enqueuedAt, last.assetId)
+
+            var foundIds = Set<String>()
+            var livePhotoIds = Set<String>()
+            PHAsset.fetchAssets(
+                withLocalIdentifiers: candidates.map(\.assetId), options: .includingAllBurstAssets()
+            ).enumerateObjects { asset, _, _ in
+                foundIds.insert(asset.localIdentifier)
+                if asset.mediaSubtypes.contains(.photoLive) {
+                    livePhotoIds.insert(asset.localIdentifier)
+                }
+            }
+
+            // A Live Photo's hash covers only its still. Keep it for the paired
+            // video check when YAIIU uploaded part of it; otherwise it was uploaded
+            // elsewhere together with its video.
+            let settled = Set(candidates.lazy
+                .filter { foundIds.contains($0.assetId) }
+                .filter { !livePhotoIds.contains($0.assetId) || !$0.hasUploadReceipt }
+                .map(\.assetId))
+            try database.removeQueuedAssets(settled)
+            removed += settled.count
+        }
+        if removed > 0 {
+            log("Removed \(removed) queued asset(s) already on the server")
+        }
+    }
+
     /// Resolves only assets captured by PhotoKit persistent history. The queue entry
     /// remains until every uploadable resource is confirmed uploaded, making retries
     /// idempotent without returning to a full-library scan.
     private func fetchQueuedResources(limit: Int) throws -> DiscoveryResult {
+        try pruneQueuedAssetsOnServer()
         let scanLimit = max(limit * 2, 50)
         let queuedIds = try database.getQueuedAssetIds(limit: scanLimit + 1)
         let hasMoreQueuedAssets = queuedIds.count > scanLimit
@@ -972,10 +1015,12 @@ final class BackgroundUploadExtensionCore {
             }
 
             // The still's receipt marks the asset on server, but its paired video
-            // is a separate job that may still fail; keep checking the video.
+            // is a separate job that may still fail; keep checking the video. A Live
+            // Photo without any YAIIU receipt was uploaded elsewhere with its video.
             let isLivePhoto = asset.mediaSubtypes.contains(.photoLive)
             let stillOnServer = fullyOnServer.contains(asset.localIdentifier)
-            if stillOnServer && !isLivePhoto {
+            if stillOnServer
+                && (!isLivePhoto || !self.database.isAnyResourceUploaded(assetId: asset.localIdentifier)) {
                 self.database.removeQueuedAsset(asset.localIdentifier)
                 return
             }
