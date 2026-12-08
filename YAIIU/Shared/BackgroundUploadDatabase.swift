@@ -967,6 +967,99 @@ final class BackgroundUploadDatabase {
         }
     }
 
+    struct QueuedAssetOnServer {
+        let assetId: String
+        let enqueuedAt: Double
+        /// True when YAIIU recorded an upload for any of the asset's resources.
+        let hasUploadReceipt: Bool
+    }
+
+    /// Queued assets whose hash is confirmed on the server (primary and any RAW),
+    /// in discovery order, starting after `cursor`.
+    func getQueuedAssetsOnServer(
+        after cursor: (enqueuedAt: Double, assetId: String)?,
+        limit: Int
+    ) throws -> [QueuedAssetOnServer] {
+        try queue.sync {
+            let sql = """
+                SELECT q.asset_id, q.enqueued_at,
+                       EXISTS (SELECT 1 FROM uploaded_assets AS u WHERE u.asset_id = q.asset_id)
+                FROM background_upload_queue AS q
+                WHERE (q.enqueued_at > ?1 OR (q.enqueued_at = ?1 AND q.asset_id > ?2))
+                  AND EXISTS (
+                      SELECT 1 FROM hash_cache AS h
+                      WHERE h.asset_id = q.asset_id
+                        AND h.is_on_server = 1 AND (h.has_raw = 0 OR h.raw_on_server = 1)
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM upload_jobs AS j
+                      WHERE j.asset_id = q.asset_id
+                        AND j.status IN ('pending', 'uploading', 'failed')
+                  )
+                ORDER BY q.enqueued_at ASC, q.asset_id ASC
+                LIMIT ?3
+            """
+            var stmt: OpaquePointer?
+            defer { sqlite3_finalize(stmt) }
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK,
+                  sqlite3_bind_double(stmt, 1, cursor?.enqueuedAt ?? -.infinity) == SQLITE_OK,
+                  sqlite3_bind_text(stmt, 2, cursor?.assetId ?? "", -1, SQLITE_TRANSIENT) == SQLITE_OK,
+                  sqlite3_bind_int(stmt, 3, Int32(max(1, limit))) == SQLITE_OK else {
+                throw sqliteError("Prepare queued on-server asset read")
+            }
+
+            var rows: [QueuedAssetOnServer] = []
+            while true {
+                let result = sqlite3_step(stmt)
+                if result == SQLITE_ROW {
+                    guard let ptr = sqlite3_column_text(stmt, 0) else { continue }
+                    rows.append(QueuedAssetOnServer(
+                        assetId: String(cString: ptr),
+                        enqueuedAt: sqlite3_column_double(stmt, 1),
+                        hasUploadReceipt: sqlite3_column_int(stmt, 2) != 0
+                    ))
+                } else if result == SQLITE_DONE {
+                    break
+                } else {
+                    throw sqliteError("Read queued on-server assets")
+                }
+            }
+            return rows
+        }
+    }
+
+    func removeQueuedAssets(_ assetIds: Set<String>) throws {
+        guard !assetIds.isEmpty else { return }
+        try queue.sync {
+            guard sqlite3_exec(db, "BEGIN IMMEDIATE TRANSACTION", nil, nil, nil) == SQLITE_OK else {
+                throw sqliteError("Begin queued asset removal")
+            }
+            var committed = false
+            defer {
+                if !committed { sqlite3_exec(db, "ROLLBACK", nil, nil, nil) }
+            }
+            var stmt: OpaquePointer?
+            defer { sqlite3_finalize(stmt) }
+            guard sqlite3_prepare_v2(
+                db, "DELETE FROM background_upload_queue WHERE asset_id = ?", -1, &stmt, nil
+            ) == SQLITE_OK else {
+                throw sqliteError("Prepare queued asset removal")
+            }
+            for assetId in assetIds {
+                sqlite3_reset(stmt)
+                sqlite3_clear_bindings(stmt)
+                guard sqlite3_bind_text(stmt, 1, assetId, -1, SQLITE_TRANSIENT) == SQLITE_OK,
+                      sqlite3_step(stmt) == SQLITE_DONE else {
+                    throw sqliteError("Remove queued asset")
+                }
+            }
+            guard sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK else {
+                throw sqliteError("Commit queued asset removal")
+            }
+            committed = true
+        }
+    }
+
     /// Keeps temporarily unresolved assets durable while rotating them behind other
     /// queued work so an iCloud-restoring asset cannot starve later candidates.
     func deferQueuedAssets(_ assetIds: Set<String>) throws {

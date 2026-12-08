@@ -137,14 +137,6 @@ enum PhotoChangeJournal {
         let deletedAssetIds = range.deletedIdentifiers
         guard range.hasVersionEvidenceForEveryUpdate else { return nil }
 
-        let now = Date().timeIntervalSince1970
-        guard run(
-            db: db,
-            sql: "INSERT OR IGNORE INTO background_upload_queue (asset_id, enqueued_at) VALUES (?, ?)",
-            ids: insertedAssetIds.union(updatedAssetIds).subtracting(deletedAssetIds),
-            extra: { sqlite3_bind_double($0, 2, now) == SQLITE_OK }
-        ) else { return nil }
-
         // PhotoKit marks metadata/iCloud availability updates as "updated" too.
         // Compare adjustment versions inside same transaction as cache
         // invalidation and cursor advancement. Legacy rows invalidate when the
@@ -225,6 +217,46 @@ enum PhotoChangeJournal {
                 }
             }
         }
+
+        // PhotoKit also reports library-wide metadata updates, for example after an
+        // iOS update. An unchanged version already on the server has nothing to
+        // upload; queuing it would bury new assets behind most of the library.
+        let retainedUpdatedIds = updatedAssetIds
+            .subtracting(invalidatedUpdatedIds)
+            .subtracting(updatedWithoutHashIds)
+        var settledOnServerIds = Set<String>()
+        if !retainedUpdatedIds.isEmpty {
+            let sql = """
+                SELECT 1 FROM hash_cache
+                WHERE asset_id = ? AND is_on_server = 1 AND (has_raw = 0 OR raw_on_server = 1)
+                LIMIT 1
+                """
+            var onServerStmt: OpaquePointer?
+            defer { sqlite3_finalize(onServerStmt) }
+            guard sqlite3_prepare_v2(db, sql, -1, &onServerStmt, nil) == SQLITE_OK else { return nil }
+            for assetId in retainedUpdatedIds {
+                sqlite3_reset(onServerStmt)
+                sqlite3_clear_bindings(onServerStmt)
+                guard sqlite3_bind_text(onServerStmt, 1, assetId, -1, SQLITE_TRANSIENT) == SQLITE_OK else {
+                    return nil
+                }
+                switch sqlite3_step(onServerStmt) {
+                case SQLITE_ROW: settledOnServerIds.insert(assetId)
+                case SQLITE_DONE: break
+                default: return nil
+                }
+            }
+        }
+
+        let now = Date().timeIntervalSince1970
+        guard run(
+            db: db,
+            sql: "INSERT OR IGNORE INTO background_upload_queue (asset_id, enqueued_at) VALUES (?, ?)",
+            ids: insertedAssetIds.union(updatedAssetIds)
+                .subtracting(deletedAssetIds)
+                .subtracting(settledOnServerIds),
+            extra: { sqlite3_bind_double($0, 2, now) == SQLITE_OK }
+        ) else { return nil }
 
         // Only real/unknown version changes invalidate hashes, upload receipts,
         // and completed jobs. Active jobs are still handled by PhotoKit.

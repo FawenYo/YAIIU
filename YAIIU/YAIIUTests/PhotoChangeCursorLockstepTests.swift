@@ -70,6 +70,62 @@ final class PhotoChangeCursorLockstepTests: XCTestCase {
                        ["becomes-hidden", "new"])
     }
 
+    func testExtensionCommitDoesNotQueueUnchangedUpdatesAlreadyOnServer() {
+        background.saveChangeToken(start)
+        execute("""
+            INSERT INTO hash_cache
+              (asset_id, sha1_hash, is_on_server, has_raw, raw_on_server, calculated_at,
+               asset_modification_date, asset_adjustment_version)
+            VALUES ('settled', 'a', 1, 0, 0, 0, 300, 'adj:none'),
+                   ('not-on-server', 'b', 0, 0, 0, 0, 300, 'adj:none'),
+                   ('raw-missing', 'c', 1, 1, 0, 0, 300, 'adj:none'),
+                   ('edited', 'd', 1, 0, 0, 0, 300, 'adj:old');
+            """)
+        let updated: Set<String> = ["settled", "not-on-server", "raw-missing", "edited"]
+        var states = Dictionary(uniqueKeysWithValues: updated.map { ($0, state($0)) })
+        states["new"] = state("new")
+
+        let result = background.commitPersistentChange(
+            insertedAssetIds: ["new"],
+            updatedAssetIds: updated,
+            deletedAssetIds: [],
+            assetStates: states,
+            expectedTokenData: start,
+            tokenData: next,
+            allowsForegroundLockstep: false
+        )
+
+        XCTAssertNotNil(result.summary)
+        XCTAssertEqual(ids("SELECT asset_id FROM background_upload_queue ORDER BY asset_id;"),
+                       ["edited", "new", "not-on-server", "raw-missing"])
+    }
+
+    func testQueuedAssetsOnServerPagesInQueueOrderAndSkipsActiveJobs() throws {
+        execute("""
+            INSERT INTO hash_cache (asset_id, sha1_hash, is_on_server, has_raw, raw_on_server, calculated_at)
+            VALUES ('b', 'x', 1, 0, 0, 0), ('a', 'x', 1, 0, 0, 0), ('c', 'x', 1, 0, 0, 0),
+                   ('raw-missing', 'x', 1, 1, 0, 0), ('absent', 'x', 0, 0, 0, 0), ('busy', 'x', 1, 0, 0, 0);
+            INSERT INTO background_upload_queue (asset_id, enqueued_at)
+            VALUES ('b', 1), ('a', 1), ('c', 2), ('raw-missing', 1), ('absent', 1), ('busy', 1);
+            INSERT INTO upload_jobs (asset_id, resource_type, filename, status, created_at, updated_at)
+            VALUES ('busy', 'heic', 'busy.heic', 'failed', 0, 0);
+            INSERT INTO uploaded_assets (asset_id, resource_type, filename, immich_id, uploaded_at)
+            VALUES ('c', 'heic', 'c.heic', 'id-c', 0);
+            """)
+
+        let first = try background.getQueuedAssetsOnServer(after: nil, limit: 2)
+        XCTAssertEqual(first.map(\.assetId), ["a", "b"])
+        let last = try XCTUnwrap(first.last)
+        let second = try background.getQueuedAssetsOnServer(after: (last.enqueuedAt, last.assetId), limit: 2)
+        XCTAssertEqual(second.map(\.assetId), ["c"])
+        XCTAssertEqual(second.first?.hasUploadReceipt, true)
+        XCTAssertEqual(first.first?.hasUploadReceipt, false)
+
+        try background.removeQueuedAssets(["a", "b"])
+        XCTAssertEqual(ids("SELECT asset_id FROM background_upload_queue ORDER BY asset_id;"),
+                       ["absent", "busy", "c", "raw-missing"])
+    }
+
     func testExtensionCommitOutOfLockstepLeavesForegroundStateUntouched() {
         establishInventory(["kept"], token: start)
         let backgroundToken = Data([0xB0])
