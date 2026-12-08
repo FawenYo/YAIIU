@@ -295,54 +295,23 @@ final class BackgroundUploadExtensionCore {
         for i in 0..<jobs.count where !isCancelled {
             let job = jobs.object(at: i)
             let errorDescription = jobErrorDescription(job)
-            logWarning("Retrying failed upload job \(job.localIdentifier): \(errorDescription)")
 
-            guard let identity = identity(for: job) else {
+            guard identity(for: job) != nil else {
                 logWarning("Skipping retry for job \(job.localIdentifier): asset identity unavailable")
                 continue
             }
 
-            if !jobTargetsCurrentDestination(job) {
-                if #available(iOS 26.4, *) {
-                    var requested = false
-                    var applied = false
-                    do {
-                        try library.performChangesAndWait {
-                            guard let request = PHAssetResourceUploadJobChangeRequest(for: job) else { return }
-                            request.cancel()
-                            requested = true
-                        }
-                        applied = requested
-                    } catch {
-                        logError("Failed to cancel retry job for old destination \(job.localIdentifier): \(error.localizedDescription)")
-                    }
-                    if applied {
-                        database.deleteTrackedJob(
-                            assetId: identity.assetLocalIdentifier,
-                            resourceType: identity.resourceType
-                        )
-                        retriedAny = true
-                        log("Cancelled retry job \(job.localIdentifier) because upload destination changed")
-                    }
-                } else {
-                    // Early PhotoKit background-upload releases cannot cancel retry
-                    // jobs. Redirect the original resource using its original version
-                    // metadata; acknowledgement will still reject it as stale if the
-                    // PHAsset has been edited since the job was first created.
-                    guard let destination = buildRetryDestination(for: job) else {
-                        logWarning("Skipping old-destination retry \(job.localIdentifier): destination unavailable")
-                        continue
-                    }
-                    do {
-                        try library.performChangesAndWait {
-                            guard let request = PHAssetResourceUploadJobChangeRequest(for: job) else { return }
-                            request.retry(destination: destination)
-                            retriedAny = true
-                        }
-                    } catch {
-                        logError("Failed to redirect retry job \(job.localIdentifier): \(error.localizedDescription)")
-                    }
-                }
+            // acknowledgeCompletedJobs acknowledges these in this same run, which
+            // leaves the resource rediscoverable for the current destination.
+            guard jobTargetsCurrentDestination(job) else {
+                logDebug("Not retrying job \(job.localIdentifier): upload destination changed")
+                continue
+            }
+
+            // Apple: acknowledge instead of retrying permanent server or authentication failures.
+            if #available(iOS 26.4, *), let error = job.error as? URLError,
+               error.code == .badServerResponse || error.code == .userAuthenticationRequired {
+                logWarning("Not retrying job \(job.localIdentifier): permanent failure \(errorDescription)")
                 continue
             }
 
@@ -354,12 +323,15 @@ final class BackgroundUploadExtensionCore {
                 continue
             }
 
+            logWarning("Retrying failed upload job \(job.localIdentifier): \(errorDescription)")
+            var requested = false
             do {
                 try library.performChangesAndWait {
                     guard let request = PHAssetResourceUploadJobChangeRequest(for: job) else { return }
                     request.retry(destination: destination)
-                    retriedAny = true
+                    requested = true
                 }
+                retriedAny = retriedAny || requested
             } catch {
                 logError("Failed to retry job \(job.localIdentifier): \(error.localizedDescription)")
             }
@@ -381,6 +353,8 @@ final class BackgroundUploadExtensionCore {
         for i in 0..<jobs.count where !isCancelled {
             let job = jobs.object(at: i)
             let succeeded = job.state == .succeeded
+            // PhotoKit drops the job record once acknowledged.
+            let failureDescription = succeeded ? nil : jobErrorDescription(job)
             let identity = identity(for: job)
             if identity == nil {
                 logWarning("Could not resolve identity for completed job \(job.localIdentifier); acknowledging without recording")
@@ -464,7 +438,7 @@ final class BackgroundUploadExtensionCore {
                 if succeeded {
                     logWarning("Acknowledged stale successful upload: \(identity.filename)")
                 } else {
-                    logWarning("Acknowledged failed upload: \(identity.filename)")
+                    logWarning("Acknowledged failed upload: \(identity.filename) (\(failureDescription ?? "unknown error"))")
                 }
             }
         }
@@ -997,7 +971,7 @@ final class BackgroundUploadExtensionCore {
         var foundIds = Set<String>()
         var pending = [PHAssetResource]()
         var stoppedEarly = false
-        var hasResourceAvailabilityUnknown = false
+        var zeroResourceAssetIds = Set<String>()
         let deadline = Date().addingTimeInterval(discoveryTimeBudget)
 
         fetchResult.enumerateObjects { asset, _, stop in
@@ -1064,7 +1038,7 @@ final class BackgroundUploadExtensionCore {
                 self.database.removeQueuedAsset(asset.localIdentifier)
             }
             if resourceAvailabilityUnknown {
-                hasResourceAvailabilityUnknown = true
+                zeroResourceAssetIds.insert(asset.localIdentifier)
                 self.logDebug(
                     "Delta discovery retained queued asset without uploadable resources: asset=\(asset.localIdentifier)"
                 )
@@ -1078,23 +1052,21 @@ final class BackgroundUploadExtensionCore {
             }
         }
 
-        // A local identifier can be temporarily unresolvable during iCloud restore
-        // or Photos library synchronization. Explicit persistent deletion changes
-        // already remove queue rows, so keep unresolved identifiers durable here.
-        let unresolvedAssetIds = Set(assetIds).subtracting(foundIds)
-        let hasUnresolvedAssets = !unresolvedAssetIds.isEmpty
-        if hasUnresolvedAssets {
-            try database.deferQueuedAssets(unresolvedAssetIds)
-            logDebug("Delta discovery retained and deferred temporarily unresolved queued assets")
+        // Unresolvable identifiers (iCloud restore, library sync) and assets without
+        // resources stay queued until Photos resolves them or reports a deletion.
+        // Rotate them behind other work but do not keep the run incomplete: that
+        // returns .processing without progress instead of letting the system enter
+        // monitoring mode for library changes.
+        let notActionableAssetIds = Set(assetIds).subtracting(foundIds).union(zeroResourceAssetIds)
+        if !notActionableAssetIds.isEmpty {
+            try database.deferQueuedAssets(notActionableAssetIds)
+            logDebug("Delta discovery deferred \(notActionableAssetIds.count) queued asset(s) PhotoKit cannot act on yet")
         }
 
         return DiscoveryResult(
             resources: pending,
             // Queue rows covered by live PhotoKit jobs are filtered by the DB query.
-            // Unresolved rows remain pending until Photos can resolve them or emits an
-            // explicit deletion change.
-            complete: !stoppedEarly && !hasMoreQueuedAssets && !hasUnresolvedAssets
-                && !hasResourceAvailabilityUnknown
+            complete: !stoppedEarly && !hasMoreQueuedAssets
         )
     }
 
@@ -1378,12 +1350,6 @@ final class BackgroundUploadExtensionCore {
         return mapping.first { $0.check(uti) }?.mime
             ?? "application/octet-stream"
     }
-    private func resource(for job: PHAssetResourceUploadJob) -> PHAssetResource? {
-        if #available(iOS 27.0, *) {
-            return PHAssetResource.assetResource(forUploadJob: job)
-        }
-        return job.resource
-    }
 
     // In-flight jobs that any YAIIU build created carry their identity in the
     // destination request's X-Device-Asset-Id header. Resolving identity from the
@@ -1502,19 +1468,6 @@ final class BackgroundUploadExtensionCore {
         }
 
         return asset
-    }
-
-    private func uploadableResource(for job: PHAssetResourceUploadJob) -> PHAssetResource? {
-        if #available(iOS 27.0, *) {
-            guard let identity = identity(for: job),
-                  let asset = fetchAsset(identifier: identity.assetLocalIdentifier) else { return nil }
-            // Edited assets can replace the original resource; matching on anything
-            // coarser than the job's filename builds a destination whose metadata
-            // describes a different resource than PhotoKit will upload.
-            return PHAssetResource.assetResources(for: asset)
-                .first { shouldUpload($0) && $0.resolvedFilename(using: asset) == identity.filename }
-        }
-        return resource(for: job)
     }
 
     private func uploadJobCapacity() -> Int {
