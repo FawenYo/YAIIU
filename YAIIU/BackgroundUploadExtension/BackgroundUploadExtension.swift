@@ -491,6 +491,8 @@ final class BackgroundUploadExtensionCore {
                 // Apple requires a full re-sync after persistent history expires or
                 // can no longer provide complete details. Do that on the next pass.
                 return .remaining
+            case .partial:
+                return .remaining
             case .cancelled:
                 return .deferred
             }
@@ -749,7 +751,15 @@ final class BackgroundUploadExtensionCore {
         case ready
         case requiresBootstrap
         case cancelled
+        // Stopped on the time budget; committed changes are kept and the next
+        // run resumes from the saved token.
+        case partial
     }
+
+    // A library-wide update (for example after an iOS update) can produce
+    // thousands of persistent changes. Ingesting them in one run outlives the
+    // extension's execution budget, and the system kills it without a crash report.
+    private let ingestTimeBudget: TimeInterval = 15
 
     private func archiveChangeToken(_ token: PHPersistentChangeToken) throws -> Data {
         try NSKeyedArchiver.archivedData(
@@ -793,9 +803,16 @@ final class BackgroundUploadExtensionCore {
             let allowsForegroundLockstep =
                 PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized
             var foregroundCursorAdvances = 0
+            var stoppedOnBudget = false
+            let deadline = Date().addingTimeInterval(ingestTimeBudget)
 
             ingestion: for change in changes {
-                guard !isCancelled else { return .cancelled }
+                if isCancelled { break }
+                // Always commit at least one change so every run makes progress.
+                if changeCount > 0 && Date() >= deadline {
+                    stoppedOnBudget = true
+                    break
+                }
                 let details = try change.changeDetails(for: .asset)
                 let inserted = details.insertedLocalIdentifiers
                 let deleted = details.deletedLocalIdentifiers
@@ -880,7 +897,12 @@ final class BackgroundUploadExtensionCore {
             if changeCount > 0 {
                 log("Persistent changes: \(changeCount) batch(es), \(insertedCount) inserted, \(updatedCount) updated (\(retainedVersionCount) cached versions retained, \(invalidatedVersionCount) invalidated/unknown), \(deletedCount) deleted; foreground pending candidates=\(foregroundCandidates), verified updates skipped=\(foregroundSkipped), foreground cursor advanced=\(foregroundCursorAdvances)")
             }
-            return isCancelled ? .cancelled : .ready
+            if isCancelled { return .cancelled }
+            if stoppedOnBudget {
+                logWarning("Persistent change ingestion reached its time budget; resuming next run")
+                return .partial
+            }
+            return .ready
         } catch let error as NSError
             where error.domain == PHPhotosErrorDomain
             && (
