@@ -62,6 +62,8 @@ type BackgroundUploadRequest struct {
 	Latitude       string `json:"latitude,omitempty"`
 	Longitude      string `json:"longitude,omitempty"`
 	TimezoneOffset string `json:"timezoneOffset,omitempty"`
+	// PhotoKit adjustment time read before the bytes; absent when unedited.
+	AdjustmentTime string `json:"adjustmentTime,omitempty"`
 	// Set from the pairing store when this still's paired video already uploaded.
 	LivePhotoVideoID string `json:"livePhotoVideoId,omitempty"`
 	SourceChecksum   string `json:"-"`
@@ -263,6 +265,7 @@ func extractMetadata(r *http.Request) BackgroundUploadRequest {
 		Latitude:       r.Header.Get("X-Latitude"),
 		Longitude:      r.Header.Get("X-Longitude"),
 		TimezoneOffset: r.Header.Get("X-Timezone-Offset"),
+		AdjustmentTime: r.Header.Get("X-Adjustment-Time"),
 	}
 
 	// Fall back to query parameters if headers are not set
@@ -365,6 +368,7 @@ func createMultipartRequest(metadata BackgroundUploadRequest, photoData []byte) 
 				Latitude:       metadata.Latitude,
 				Longitude:      metadata.Longitude,
 				SourceChecksum: metadata.SourceChecksum,
+				AdjustmentTime: metadata.AdjustmentTime,
 			},
 		}
 		metadataJSON, err := json.Marshal([]RemoteAssetMetadataItem{metadataItem})

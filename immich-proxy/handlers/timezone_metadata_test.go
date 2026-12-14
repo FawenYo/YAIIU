@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -103,6 +104,20 @@ func TestCreateMultipartRequestIncludesSourceChecksumAfterRewrite(t *testing.T) 
 	}
 	if !strings.Contains(body.String(), `"sourceChecksum":"0123456789abcdef0123456789abcdef01234567"`) {
 		t.Fatal("expected source checksum in mobile-app metadata")
+	}
+}
+
+func TestExtractMetadataForwardsAdjustmentTime(t *testing.T) {
+	r := httptest.NewRequest("POST", "/api/assets/background", nil)
+	r.Header.Set("X-iCloud-Id", "cloud-1")
+	r.Header.Set("X-Adjustment-Time", "2023-11-14T22:13:20Z")
+
+	body, _, err := createMultipartRequest(extractMetadata(r), []byte("image"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body.String(), `"adjustmentTime":"2023-11-14T22:13:20Z"`) {
+		t.Fatal("expected adjustment time in mobile-app metadata")
 	}
 }
 

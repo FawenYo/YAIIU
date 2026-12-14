@@ -136,6 +136,7 @@ final class MigrationManager: ObservableObject {
         // If sync is already completed, just update version and exit.
         if SharedSettings.shared.cloudIdSyncCompleted {
             SharedSettings.shared.lastAppVersion = currentVersion
+            await backfillAdjustmentTimesIfNeeded(settingsManager: settingsManager)
             return
         }
 
@@ -162,6 +163,21 @@ final class MigrationManager: ObservableObject {
         if SharedSettings.shared.cloudIdSyncCompleted || !needsCloudIdSync {
             SharedSettings.shared.lastAppVersion = currentVersion
         }
+    }
+
+    /// Earlier uploads lack the PhotoKit adjustment time that lets a reinstall
+    /// reuse their checksums. The iCloud ID sync publishes it wherever a local
+    /// hash proves the server bytes; that proof needs a server cache baseline,
+    /// so the backfill waits for the first completed server sync.
+    private func backfillAdjustmentTimesIfNeeded(settingsManager: SettingsManager) async {
+        guard !SharedSettings.shared.adjustmentTimeBackfillCompleted,
+              await Self.hasServerBaseline() else { return }
+        logInfo("Migration: publishing adjustment times for earlier uploads", category: .app)
+        await triggerCloudIdSync(settingsManager: settingsManager)
+    }
+
+    private static func hasServerBaseline() async -> Bool {
+        await Task.detached { DatabaseManager.shared.getSyncMetadata()?.lastSyncTime != nil }.value
     }
     
     /// Confirms the v0.1.4 re-login prompt: logs out and routes the user to the
@@ -194,7 +210,10 @@ final class MigrationManager: ObservableObject {
         cloudIdSyncProgress = 0
         cloudIdSyncStatus = ""
         cloudIdSyncResult = nil
-        
+        // Without a server cache nothing can be proven, so a sync now does
+        // not count as the adjustment time backfill.
+        let hadServerBaseline = await Self.hasServerBaseline()
+
         do {
             let count = try await CloudIdSyncService.shared.syncCloudIds(
                 serverURL: serverURL,
@@ -208,6 +227,9 @@ final class MigrationManager: ObservableObject {
             )
             
             SharedSettings.shared.cloudIdSyncCompleted = true
+            if hadServerBaseline {
+                SharedSettings.shared.adjustmentTimeBackfillCompleted = true
+            }
             cloudIdSyncResult = .success(count)
             logInfo("iCloud ID sync completed: \(count) assets updated", category: .app)
         } catch {

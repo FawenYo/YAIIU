@@ -689,6 +689,8 @@ private final class StoreStub: ServerAssetSyncStore, @unchecked Sendable {
         return true
     }
 
+    func updateAdjustmentVersions(_ adjustmentVersionsByImmichId: [String: String]) -> Bool { true }
+
     func saveSyncMetadata(
         lastSyncTime: Date,
         syncType: String,
@@ -737,6 +739,9 @@ private final class RepositoryStore: ServerAssetSyncStore, @unchecked Sendable {
     func clearICloudIds(for immichIds: Set<String>) -> Bool { assets.clearICloudIds(for: immichIds) }
     func updateSourceChecksums(_ sourceChecksumsByImmichId: [String: String]) -> Bool {
         assets.updateSourceChecksums(sourceChecksumsByImmichId)
+    }
+    func updateAdjustmentVersions(_ adjustmentVersionsByImmichId: [String: String]) -> Bool {
+        assets.updateAdjustmentVersions(adjustmentVersionsByImmichId)
     }
     func saveSyncMetadata(lastSyncTime: Date, syncType: String, userId: String, serverURL: String, totalAssets: Int, lastAck: String?) -> Bool {
         assets.saveSyncMetadata(

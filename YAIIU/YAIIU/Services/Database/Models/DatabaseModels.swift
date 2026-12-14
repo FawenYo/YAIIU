@@ -44,6 +44,27 @@ struct ServerAssetRecord {
     }
 }
 
+struct VersionedServerChecksum: Equatable {
+    let iCloudId: String
+    let adjustmentVersion: String
+    let assetType: String?
+    /// Checksum of the bytes read from PhotoKit: source_checksum when the
+    /// upload was rewritten, otherwise the server checksum.
+    let checksum: String
+}
+
+struct ServerMetadataState: Equatable {
+    let iCloudId: String?
+    /// Version stated by the server's PhotoKit tuple.
+    let adjustmentVersion: String?
+    /// Version of a local hash equal to the server bytes.
+    let provenAdjustmentVersion: String?
+
+    var needsAdjustmentTimePublish: Bool {
+        PhotoAssetAdjustmentVersion.needsPublish(proven: provenAdjustmentVersion, published: adjustmentVersion)
+    }
+}
+
 struct SyncMetadata {
     let lastSyncTime: Date?
     let lastSyncType: String?

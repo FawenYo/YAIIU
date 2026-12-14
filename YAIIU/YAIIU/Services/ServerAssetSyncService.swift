@@ -42,6 +42,7 @@ protocol ServerAssetSyncStore {
     func updateICloudIds(_ iCloudIdsByImmichId: [String: String]) -> Bool
     func clearICloudIds(for immichIds: Set<String>) -> Bool
     func updateSourceChecksums(_ sourceChecksumsByImmichId: [String: String]) -> Bool
+    func updateAdjustmentVersions(_ adjustmentVersionsByImmichId: [String: String]) -> Bool
     func pendingSourceChecksums(for immichIds: [String]) -> [String]
     func saveSyncMetadata(lastSyncTime: Date, syncType: String, userId: String, serverURL: String, totalAssets: Int, lastAck: String?) -> Bool
     func getServerAssetsCacheCount() -> Int
@@ -485,6 +486,9 @@ class ServerAssetSyncService {
         }
         guard dbManager.updateSourceChecksums(changes.sourceChecksumUpserts) else {
             throw SyncError.syncFailed(reason: "Failed to persist source checksum updates")
+        }
+        guard dbManager.updateAdjustmentVersions(changes.adjustmentVersionUpserts) else {
+            throw SyncError.syncFailed(reason: "Failed to persist adjustment version updates")
         }
     }
 

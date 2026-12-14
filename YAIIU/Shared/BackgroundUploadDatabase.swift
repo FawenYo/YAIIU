@@ -32,6 +32,28 @@ enum PhotoAssetAdjustmentVersion {
         return "adj:\(Int64(adjustmentTimestamp.timeIntervalSince1970))"
     }
 
+    struct AdjustmentTimestamp: Equatable {
+        /// nil for an asset that was never edited.
+        let date: Date?
+    }
+
+    /// The PhotoKit adjustment timestamp a version was built from, in the
+    /// whole seconds Immich's `adjustmentTime` carries. nil for
+    /// modification-date fallbacks, which Immich cannot represent.
+    static func adjustmentTimestamp(of version: String) -> AdjustmentTimestamp? {
+        guard version.hasPrefix("adj:") else { return nil }
+        let value = version.dropFirst(4)
+        if value == "none" { return AdjustmentTimestamp(date: nil) }
+        return Int64(value).map { AdjustmentTimestamp(date: Date(timeIntervalSince1970: TimeInterval($0))) }
+    }
+
+    /// A proven version Immich can represent differs from the one the server
+    /// states, so the server checksum cannot yet be reused after a reinstall.
+    static func needsPublish(proven: String?, published: String?) -> Bool {
+        guard let proven, adjustmentTimestamp(of: proven) != nil else { return false }
+        return proven != published
+    }
+
     static func make(modificationDateFallback date: Date?) -> String {
         guard let date else { return "mod:none" }
         return "mod:\(date.timeIntervalSince1970)"
@@ -44,9 +66,19 @@ enum PhotoAssetAdjustmentVersion {
         let wholeSeconds = text.replacingOccurrences(
             of: #"\.\d+"#, with: "", options: .regularExpression
         )
-        guard let date = isoFormatter.date(from: wholeSeconds) else { return nil }
+        // Dart writes a local DateTime without an offset; read it as device
+        // time. A wrong zone only yields a version that never matches.
+        guard let date = isoFormatter.date(from: wholeSeconds)
+            ?? localISOFormatter.date(from: wholeSeconds) else { return nil }
         return make(adjustmentTimestamp: date)
     }
+
+    private static let localISOFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        return formatter
+    }()
 }
 
 // Every burst frame is backed up, but default fetches return only each burst's

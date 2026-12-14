@@ -1266,6 +1266,14 @@ final class BackgroundUploadExtensionCore {
         
         if let iCloudId = getCloudIdentifier(for: asset) {
             req.setValue(iCloudId, forHTTPHeaderField: "X-iCloud-Id")
+            // Read before PhotoKit reads the bytes; an edit that lands later
+            // leaves this time older than the bytes, which never matches.
+            let adjustment = PhotoAssetAdjustmentVersion.adjustmentTimestamp(
+                of: PhotoAssetAdjustmentVersion.make(for: asset)
+            )
+            if let date = adjustment?.date {
+                req.setValue(fmt.string(from: date), forHTTPHeaderField: "X-Adjustment-Time")
+            }
         }
         
         if let location = asset.location {
