@@ -1088,7 +1088,11 @@ class HashManager: ObservableObject {
                     forLocalIdentifiers: candidates.map(\.assetId)
                 )
                 var tupleAssets: [String: PHAsset] = [:]
-                let tupleIds = candidates.filter(\.needsAdjustmentTimePublish).map(\.assetId)
+                // Any PUT replaces the whole value, so every update that can
+                // state a proven version must carry the tuple.
+                let tupleIds = candidates
+                    .filter { PhotoAssetAdjustmentVersion.isPublishable($0.verifiedAdjustmentVersion) }
+                    .map(\.assetId)
                 if !tupleIds.isEmpty {
                     PHAsset.fetchAssets(withLocalIdentifiers: tupleIds, options: .includingAllBurstAssets())
                         .enumerateObjects { asset, _, _ in tupleAssets[asset.localIdentifier] = asset }
@@ -1098,7 +1102,8 @@ class HashManager: ObservableObject {
                     guard let result = mappings[candidate.assetId],
                           let cloudId = try? result.get(),
                           !cloudId.stringValue.hasSuffix(":"),
-                          candidate.serverICloudId != cloudId.stringValue || asset != nil,
+                          candidate.serverICloudId != cloudId.stringValue
+                            || (candidate.needsAdjustmentTimePublish && asset != nil),
                           queuedMetadata.insert(candidate.immichId).inserted else { continue }
                     metadataUpdates.append(PendingMetadataUpdate(
                         localIdentifier: candidate.assetId,

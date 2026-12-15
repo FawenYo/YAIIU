@@ -163,6 +163,10 @@ final class MigrationManager: ObservableObject {
         if SharedSettings.shared.cloudIdSyncCompleted || !needsCloudIdSync {
             SharedSettings.shared.lastAppVersion = currentVersion
         }
+        // Installs that never needed the legacy sync still need the backfill.
+        if !needsCloudIdSync {
+            await backfillAdjustmentTimesIfNeeded(settingsManager: settingsManager)
+        }
     }
 
     /// Earlier uploads lack the PhotoKit adjustment time that lets a reinstall

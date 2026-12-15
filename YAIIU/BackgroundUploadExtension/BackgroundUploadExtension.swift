@@ -1268,10 +1268,16 @@ final class BackgroundUploadExtensionCore {
         // Read before PhotoKit reads the bytes; an edit that lands later
         // leaves this time older than the bytes, which never matches.
         let adjustmentVersion = PhotoAssetAdjustmentVersion.make(for: asset)
-        let adjustmentDate = PhotoAssetAdjustmentVersion.adjustmentTimestamp(of: adjustmentVersion)?.date
+        // An edited asset's original holds the unedited bytes, so its metadata
+        // must state the unedited version rather than the current edit.
+        let isSupersededOriginal = Self.isSupersededOriginal(resource, of: asset)
+        let adjustmentDate = isSupersededOriginal
+            ? nil
+            : PhotoAssetAdjustmentVersion.adjustmentTimestamp(of: adjustmentVersion)?.date
         logDebug(
             "Adjustment for \(resolvedFilename) (\(resourceTypeString(for: resource)), "
                 + "purpose=\(purpose)): version=\(adjustmentVersion), "
+                + "supersededOriginal=\(isSupersededOriginal), "
                 + "hasAdjustments=\(asset.hasAdjustments), iCloudId=\(iCloudId != nil), "
                 + "modified=\(fmt.string(from: modified)), "
                 + "header=\(adjustmentDate.map { fmt.string(from: $0) } ?? "none")"
@@ -1311,6 +1317,17 @@ final class BackgroundUploadExtensionCore {
         default:
             return false
         }
+    }
+
+    private static func isSupersededOriginal(_ resource: PHAssetResource, of asset: PHAsset) -> Bool {
+        let rendition: PHAssetResourceType
+        switch resource.type {
+        case .photo: rendition = .fullSizePhoto
+        case .video: rendition = .fullSizeVideo
+        case .pairedVideo: rendition = .fullSizePairedVideo
+        default: return false
+        }
+        return PHAssetResource.assetResources(for: asset).contains { $0.type == rendition }
     }
 
     private static func isLivePhotoVideo(resourceType: String, asset: PHAsset) -> Bool {

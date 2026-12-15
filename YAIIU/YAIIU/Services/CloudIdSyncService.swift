@@ -78,8 +78,12 @@ final class CloudIdSyncService {
         let immichIds = Array(localToImmich.values)
         let sourceChecksums = DatabaseManager.shared.sourceChecksums(for: immichIds)
         let states = DatabaseManager.shared.serverMetadataStates(for: immichIds)
+        // Any PUT replaces the whole value, so every update that can state a
+        // proven version must carry the tuple.
         let tupleIds = allCloudIds.keys.filter { localId in
-            localToImmich[localId].flatMap { states[$0] }?.needsAdjustmentTimePublish == true
+            PhotoAssetAdjustmentVersion.isPublishable(
+                localToImmich[localId].flatMap { states[$0] }?.provenAdjustmentVersion
+            )
         }
         var assetsById: [String: PHAsset] = [:]
         if !tupleIds.isEmpty {
@@ -94,7 +98,8 @@ final class CloudIdSyncService {
             // Cached assets that already state this iCloud ID and a version
             // this device cannot improve are left untouched: a PUT replaces
             // the whole value, including another app's PhotoKit tuple.
-            if let state, state.iCloudId == cloudId, asset == nil { continue }
+            if let state, state.iCloudId == cloudId,
+               !(state.needsAdjustmentTimePublish && asset != nil) { continue }
             let metadata = MobileAppMetadata(
                 iCloudId: cloudId,
                 sourceChecksum: sourceChecksums[immichId],

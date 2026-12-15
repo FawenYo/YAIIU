@@ -50,8 +50,13 @@ enum PhotoAssetAdjustmentVersion {
     /// A proven version Immich can represent differs from the one the server
     /// states, so the server checksum cannot yet be reused after a reinstall.
     static func needsPublish(proven: String?, published: String?) -> Bool {
-        guard let proven, adjustmentTimestamp(of: proven) != nil else { return false }
+        guard isPublishable(proven) else { return false }
         return proven != published
+    }
+
+    /// Immich's adjustmentTime can state this version.
+    static func isPublishable(_ version: String?) -> Bool {
+        version.flatMap { adjustmentTimestamp(of: $0) } != nil
     }
 
     static func make(modificationDateFallback date: Date?) -> String {
