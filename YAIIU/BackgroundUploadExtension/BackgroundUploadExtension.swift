@@ -1264,15 +1264,22 @@ final class BackgroundUploadExtensionCore {
             forHTTPHeaderField: "X-Timezone-Offset"
         )
         
-        if let iCloudId = getCloudIdentifier(for: asset) {
+        let iCloudId = getCloudIdentifier(for: asset)
+        // Read before PhotoKit reads the bytes; an edit that lands later
+        // leaves this time older than the bytes, which never matches.
+        let adjustmentVersion = PhotoAssetAdjustmentVersion.make(for: asset)
+        let adjustmentDate = PhotoAssetAdjustmentVersion.adjustmentTimestamp(of: adjustmentVersion)?.date
+        logDebug(
+            "Adjustment for \(resolvedFilename) (\(resourceTypeString(for: resource)), "
+                + "purpose=\(purpose)): version=\(adjustmentVersion), "
+                + "hasAdjustments=\(asset.hasAdjustments), iCloudId=\(iCloudId != nil), "
+                + "modified=\(fmt.string(from: modified)), "
+                + "header=\(adjustmentDate.map { fmt.string(from: $0) } ?? "none")"
+        )
+        if let iCloudId {
             req.setValue(iCloudId, forHTTPHeaderField: "X-iCloud-Id")
-            // Read before PhotoKit reads the bytes; an edit that lands later
-            // leaves this time older than the bytes, which never matches.
-            let adjustment = PhotoAssetAdjustmentVersion.adjustmentTimestamp(
-                of: PhotoAssetAdjustmentVersion.make(for: asset)
-            )
-            if let date = adjustment?.date {
-                req.setValue(fmt.string(from: date), forHTTPHeaderField: "X-Adjustment-Time")
+            if let adjustmentDate {
+                req.setValue(fmt.string(from: adjustmentDate), forHTTPHeaderField: "X-Adjustment-Time")
             }
         }
         
