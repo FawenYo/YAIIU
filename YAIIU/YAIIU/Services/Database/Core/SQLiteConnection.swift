@@ -11,7 +11,7 @@ final class SQLiteConnection {
     private var isInitialized = false
     private let initLock = NSLock()
     
-    private static let schemaVersion = 15
+    private static let schemaVersion = 16
     
     private init(databasePath: String? = nil) {
         dbQueue.async { [weak self] in
@@ -178,7 +178,8 @@ final class SQLiteConnection {
             original_filename TEXT,
             asset_type TEXT,
             updated_at TEXT,
-            synced_at REAL NOT NULL
+            synced_at REAL NOT NULL,
+            adjustment_version TEXT
         );
         """
         executeStatement(sql)
@@ -258,7 +259,8 @@ final class SQLiteConnection {
         CREATE TABLE IF NOT EXISTS server_asset_metadata_pending (
             immich_id TEXT PRIMARY KEY NOT NULL,
             icloud_id TEXT,
-            source_checksum TEXT
+            source_checksum TEXT,
+            adjustment_version TEXT
         );
         """)
     }
@@ -353,6 +355,7 @@ final class SQLiteConnection {
             if currentVersion < 13 { createPendingServerAssetMetadataTable() }
             if currentVersion < 14 { migrateToV14() }
             if currentVersion < 15 { createLivePhotoLinksTable() }
+            if currentVersion < 16 { migrateToV16() }
 
             guard hasSchemaColumnsForCurrentVersion() else {
                 logError("Database migration incomplete; retaining schema version \(currentVersion)", category: .database)
@@ -580,6 +583,16 @@ final class SQLiteConnection {
         executeStatement("DROP INDEX IF EXISTS idx_jobs_asset")
     }
 
+    /// Migration to version 16: remote PhotoKit adjustment version, which lets
+    /// a fresh install reuse a server checksum by iCloud ID without rehashing.
+    private func migrateToV16() {
+        logInfo("Migrating database to version 16: adding server adjustment version", category: .database)
+        for table in ["server_assets_cache", "server_asset_metadata_pending"]
+        where !tableColumns(table).contains("adjustment_version") {
+            executeStatement("ALTER TABLE \(table) ADD COLUMN adjustment_version TEXT;")
+        }
+    }
+
 
     private func hasSchemaColumnsForCurrentVersion() -> Bool {
         let syncMetadataColumns = tableColumns("sync_metadata")
@@ -592,12 +605,12 @@ final class SQLiteConnection {
         let inventoryStateColumns = tableColumns("local_photo_inventory_state")
         let pendingMetadataColumns = tableColumns("server_asset_metadata_pending")
         return ["last_ack", "server_url"].allSatisfy(syncMetadataColumns.contains)
-            && serverAssetColumns.contains("source_checksum")
+            && ["source_checksum", "adjustment_version"].allSatisfy(serverAssetColumns.contains)
             && hashCacheColumns.contains("asset_adjustment_version")
             && uploadedAssetColumns.contains("asset_adjustment_version")
             && ["asset_id", "is_hidden"].allSatisfy(inventoryColumns.contains)
             && ["id", "is_ready"].allSatisfy(inventoryStateColumns.contains)
-            && ["immich_id", "icloud_id", "source_checksum"].allSatisfy(pendingMetadataColumns.contains)
+            && ["immich_id", "icloud_id", "source_checksum", "adjustment_version"].allSatisfy(pendingMetadataColumns.contains)
             && ["asset_id", "enqueued_at"].allSatisfy(backgroundUploadQueueColumns.contains)
             && ["bootstrap_token_data", "destination_identity", "updated_at"].allSatisfy(backgroundUploadStateColumns.contains)
             && ["asset_id", "still_immich_id", "video_immich_id"].allSatisfy(tableColumns("live_photo_links").contains)

@@ -706,3 +706,45 @@ final class PhotoLibraryFilterTests: XCTestCase {
         )
     }
 }
+
+final class ICloudChecksumReuseTests: XCTestCase {
+    private func candidate(_ version: String, _ type: String?, _ checksum: String) -> VersionedServerChecksum {
+        VersionedServerChecksum(iCloudId: "cloud", adjustmentVersion: version, assetType: type, checksum: checksum)
+    }
+
+    private func reuse(
+        _ version: String,
+        isVideo: Bool = false,
+        hasRAW: Bool = false,
+        _ candidates: [VersionedServerChecksum]
+    ) -> String? {
+        ICloudChecksumReuse.checksum(
+            adjustmentVersion: version, isVideo: isVideo, hasRAWCompanion: hasRAW, candidates: candidates
+        )
+    }
+
+    func testReusesChecksumOnlyForExactAdjustmentVersion() {
+        let uploaded = [candidate("adj:100", "IMAGE", "original")]
+        XCTAssertEqual(reuse("adj:100", uploaded), "original")
+        // Edited after upload: the server holds the previous bytes.
+        XCTAssertNil(reuse("adj:200", uploaded))
+        XCTAssertNil(reuse("adj:none", uploaded))
+    }
+
+    func testLivePhotoStillIgnoresPairedVideoWithSameICloudId() {
+        let livePhoto = [candidate("adj:none", "VIDEO", "motion"), candidate("adj:none", "IMAGE", "still")]
+        XCTAssertEqual(reuse("adj:none", livePhoto), "still")
+        XCTAssertEqual(reuse("adj:none", isVideo: true, [candidate("adj:none", "VIDEO", "movie")]), "movie")
+    }
+
+    func testDeclinesRAWPairsAndAmbiguousOrUntypedCandidates() {
+        XCTAssertNil(reuse("adj:none", hasRAW: true, [candidate("adj:none", "IMAGE", "jpeg")]))
+        XCTAssertNil(reuse("adj:none", [candidate("adj:none", "IMAGE", "a"), candidate("adj:none", "IMAGE", "b")]))
+        XCTAssertNil(reuse("adj:none", [candidate("adj:none", nil, "a")]))
+        // The same bytes uploaded twice are still one answer.
+        XCTAssertEqual(
+            reuse("adj:none", [candidate("adj:none", "IMAGE", "a"), candidate("adj:none", "IMAGE", "a")]),
+            "a"
+        )
+    }
+}

@@ -20,6 +20,58 @@ final class SyncStreamParserTests: XCTestCase {
         XCTAssertEqual(result.acksByType, ["AssetMetadataV1": "AssetMetadataV1|ack-1"])
     }
 
+    func testMetadataParserDerivesVersionOnlyFromCompletePhotoKitTuple() {
+        let data = Data("""
+            {"type":"AssetMetadataV1","ack":"AssetMetadataV1|ack-1","data":{"assetId":"edited","key":"mobile-app","value":{"iCloudId":"c1","createdAt":"2023-01-01T00:00:00.000Z","adjustmentTime":"2023-11-14T22:13:20.000Z"}}}
+            {"type":"AssetMetadataV1","ack":"AssetMetadataV1|ack-2","data":{"assetId":"unedited","key":"mobile-app","value":{"iCloudId":"c2","createdAt":"2023-01-01T00:00:00.000Z"}}}
+            {"type":"AssetMetadataV1","ack":"AssetMetadataV1|ack-3","data":{"assetId":"no-tuple","key":"mobile-app","value":{"iCloudId":"c3"}}}
+            {"type":"AssetMetadataV1","ack":"AssetMetadataV1|ack-4","data":{"assetId":"garbled","key":"mobile-app","value":{"iCloudId":"c4","createdAt":"2023-01-01T00:00:00.000Z","adjustmentTime":"yesterday"}}}
+            """.utf8)
+
+        let result = ImmichAPIService.parseAssetMetadataStream(data)
+
+        // Without createdAt, a missing adjustmentTime means unknown, not unedited.
+        XCTAssertEqual(result.adjustmentVersionUpserts, ["edited": "adj:1700000000", "unedited": "adj:none"])
+        XCTAssertEqual(result.acksByType, ["AssetMetadataV1": "AssetMetadataV1|ack-4"])
+    }
+
+    func testWrittenAdjustmentTimeReadsBackAsLocalHashVersion() throws {
+        // PhotoKit timestamps carry fractions; the version and the official
+        // app both use whole seconds.
+        let adjusted = Date(timeIntervalSince1970: 1_700_000_000.75)
+        let item = MetadataUpdateItem(
+            assetId: "asset-1",
+            key: RemoteAssetMetadataItem.mobileAppKey,
+            value: MobileAppMetadata(
+                iCloudId: "cloud-1",
+                createdAt: Date(timeIntervalSince1970: 1_600_000_000.5),
+                adjustmentTime: adjusted
+            )
+        )
+        let data = try JSONEncoder().encode(["items": [item]])
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let value = try XCTUnwrap((object["items"] as? [[String: Any]])?.first?["value"] as? [String: Any])
+        XCTAssertEqual(value["createdAt"] as? String, "2020-09-13T12:26:40.000Z")
+
+        let event = try JSONSerialization.data(withJSONObject: [
+            "type": "AssetMetadataV1", "ack": "a",
+            "data": ["assetId": "asset-1", "key": "mobile-app", "value": value],
+        ])
+        XCTAssertEqual(
+            ImmichAPIService.parseAssetMetadataStream(event).adjustmentVersionUpserts,
+            ["asset-1": PhotoAssetAdjustmentVersion.make(adjustmentTimestamp: adjusted)]
+        )
+    }
+
+    func testPublishNeedsAnAdjustmentTimestampThatDiffers() {
+        XCTAssertTrue(PhotoAssetAdjustmentVersion.needsPublish(proven: "adj:5", published: nil))
+        XCTAssertTrue(PhotoAssetAdjustmentVersion.needsPublish(proven: "adj:none", published: "adj:5"))
+        XCTAssertFalse(PhotoAssetAdjustmentVersion.needsPublish(proven: "adj:5", published: "adj:5"))
+        // Immich cannot represent a modification-date fallback.
+        XCTAssertFalse(PhotoAssetAdjustmentVersion.needsPublish(proven: "mod:12.5", published: nil))
+        XCTAssertFalse(PhotoAssetAdjustmentVersion.needsPublish(proven: nil, published: nil))
+    }
+
     func testMetadataUpdateItemEncodesSourceChecksum() throws {
         // The server replaces the whole mobile-app value on PUT; an update that
         // omits sourceChecksum silently deletes it, so it must be serialized.
@@ -220,11 +272,13 @@ final class SyncStreamParserTests: XCTestCase {
         let summary = try await ImmichAPIService.parseAssetMetadataStream(asyncBytes(text)) { changes in
             merged.iCloudIdUpserts.merge(changes.iCloudIdUpserts) { $1 }
             merged.sourceChecksumUpserts.merge(changes.sourceChecksumUpserts) { $1 }
+            merged.adjustmentVersionUpserts.merge(changes.adjustmentVersionUpserts) { $1 }
             merged.iCloudIdDeletes.formUnion(changes.iCloudIdDeletes)
         }
         return AssetMetadataStreamResult(
             iCloudIdUpserts: merged.iCloudIdUpserts,
             sourceChecksumUpserts: merged.sourceChecksumUpserts,
+            adjustmentVersionUpserts: merged.adjustmentVersionUpserts,
             iCloudIdDeletes: merged.iCloudIdDeletes,
             acksByType: summary.acksByType,
             state: summary.state

@@ -75,17 +75,36 @@ final class CloudIdSyncService {
         
         // The server replaces the whole mobile-app value on PUT; carry the
         // cached source checksum so metadata-only updates never drop it.
-        let sourceChecksums = DatabaseManager.shared.sourceChecksums(for: Array(localToImmich.values))
+        let immichIds = Array(localToImmich.values)
+        let sourceChecksums = DatabaseManager.shared.sourceChecksums(for: immichIds)
+        let states = DatabaseManager.shared.serverMetadataStates(for: immichIds)
+        // Any PUT replaces the whole value, so every update that can state a
+        // proven version must carry the tuple.
+        let tupleIds = allCloudIds.keys.filter { localId in
+            PhotoAssetAdjustmentVersion.isPublishable(
+                localToImmich[localId].flatMap { states[$0] }?.provenAdjustmentVersion
+            )
+        }
+        var assetsById: [String: PHAsset] = [:]
+        if !tupleIds.isEmpty {
+            PHAsset.fetchAssets(withLocalIdentifiers: tupleIds, options: .includingAllBurstAssets())
+                .enumerateObjects { asset, _, _ in assetsById[asset.localIdentifier] = asset }
+        }
         var updateItems: [MetadataUpdateItem] = []
         for (localId, cloudId) in allCloudIds {
             guard let immichId = localToImmich[localId] else { continue }
+            let state = states[immichId]
+            let asset = assetsById[localId]
+            // Cached assets that already state this iCloud ID and a version
+            // this device cannot improve are left untouched: a PUT replaces
+            // the whole value, including another app's PhotoKit tuple.
+            if let state, state.iCloudId == cloudId,
+               !(state.needsAdjustmentTimePublish && asset != nil) { continue }
             let metadata = MobileAppMetadata(
                 iCloudId: cloudId,
-                createdAt: nil,
-                adjustmentTime: nil,
-                latitude: nil,
-                longitude: nil,
-                sourceChecksum: sourceChecksums[immichId]
+                sourceChecksum: sourceChecksums[immichId],
+                asset: asset,
+                provenVersion: state?.provenAdjustmentVersion
             )
             let item = MetadataUpdateItem(
                 assetId: immichId,

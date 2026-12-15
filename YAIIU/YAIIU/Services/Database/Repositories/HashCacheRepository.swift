@@ -8,6 +8,16 @@ struct CloudMetadataCandidate {
     let immichId: String
     let serverICloudId: String?
     let sourceChecksum: String?
+    let serverAdjustmentVersion: String?
+    /// Local hash version, present only when the local primary hash equals
+    /// this server asset's bytes; it then proves the version they came from.
+    let verifiedAdjustmentVersion: String?
+
+    /// The server lacks a PhotoKit tuple this device can prove, so its
+    /// checksum cannot yet be reused by iCloud ID after a reinstall.
+    var needsAdjustmentTimePublish: Bool {
+        PhotoAssetAdjustmentVersion.needsPublish(proven: verifiedAdjustmentVersion, published: serverAdjustmentVersion)
+    }
 }
 
 final class HashCacheRepository {
@@ -939,7 +949,9 @@ final class HashCacheRepository {
                             assetId: assetId,
                             immichId: String(cString: remoteId),
                             serverICloudId: sqlite3_column_text(statement, 2).map { String(cString: $0) },
-                            sourceChecksum: sqlite3_column_text(statement, 3).map { String(cString: $0) }
+                            sourceChecksum: sqlite3_column_text(statement, 3).map { String(cString: $0) },
+                            serverAdjustmentVersion: sqlite3_column_text(statement, 4).map { String(cString: $0) },
+                            verifiedAdjustmentVersion: sqlite3_column_text(statement, 5).map { String(cString: $0) }
                         )
                     }
                 }
@@ -947,15 +959,22 @@ final class HashCacheRepository {
                 // Split source-checksum and fallback-checksum branches to
                 // keep their respective SQLite indexes usable. CROSS JOIN
                 // preserves the bounded identifier lookup as the outer loop.
+                // Receipt matches do not prove byte equality, so the local
+                // version is attached only when the primary hash matches.
+                let versionColumns = """
+                    s.adjustment_version,
+                    CASE WHEN COALESCE(s.source_checksum, s.checksum) = h.sha1_hash
+                         THEN h.asset_adjustment_version END
+                    """
                 let sourceMatches = """
-                    SELECT h.asset_id, s.immich_id, s.icloud_id, s.source_checksum
+                    SELECT h.asset_id, s.immich_id, s.icloud_id, s.source_checksum, \(versionColumns)
                     FROM hash_cache h
                     CROSS JOIN server_assets_cache s INDEXED BY idx_server_cache_source_checksum
                     WHERE h.asset_id IN (\(placeholders))
                       AND s.source_checksum = h.sha1_hash AND s.owner_id = ?;
                     """
                 let checksumMatches = """
-                    SELECT h.asset_id, s.immich_id, s.icloud_id, s.source_checksum
+                    SELECT h.asset_id, s.immich_id, s.icloud_id, s.source_checksum, \(versionColumns)
                     FROM hash_cache h
                     CROSS JOIN server_assets_cache s INDEXED BY idx_server_cache_checksum
                     WHERE h.asset_id IN (\(placeholders))
@@ -963,7 +982,7 @@ final class HashCacheRepository {
                       AND s.owner_id = ?;
                     """
                 let receiptMatches = """
-                    SELECT h.asset_id, s.immich_id, s.icloud_id, s.source_checksum
+                    SELECT h.asset_id, s.immich_id, s.icloud_id, s.source_checksum, \(versionColumns)
                     FROM hash_cache h
                     JOIN uploaded_assets u ON u.asset_id = h.asset_id
                       AND u.resource_type IN ('primary', 'photo', 'jpeg', 'video', 'raw')

@@ -17,12 +17,39 @@ struct MobileAppMetadata: Codable {
         
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        
-        self.createdAt = createdAt.map { formatter.string(from: $0) }
-        self.adjustmentTime = adjustmentTime.map { formatter.string(from: $0) }
+        // The official app stores whole PhotoKit seconds and rewrites the
+        // value when its local tuple differs.
+        func wholeSeconds(_ date: Date) -> Date {
+            Date(timeIntervalSince1970: TimeInterval(Int64(date.timeIntervalSince1970)))
+        }
+
+        self.createdAt = createdAt.map { formatter.string(from: wholeSeconds($0)) }
+        self.adjustmentTime = adjustmentTime.map { formatter.string(from: wholeSeconds($0)) }
         self.latitude = latitude.map { String($0) }
         self.longitude = longitude.map { String($0) }
         self.sourceChecksum = sourceChecksum
+    }
+
+    /// Metadata-only update for an uploaded asset. The PhotoKit tuple
+    /// (createdAt, adjustmentTime, location) states which asset version the
+    /// server bytes are, so it is written only when `provenVersion`, the
+    /// version of a local hash equal to those bytes, is an adjustment
+    /// timestamp. Without it the value would claim an unverified version.
+    init(iCloudId: String, sourceChecksum: String?, asset: PHAsset?, provenVersion: String?) {
+        guard let asset,
+              let provenVersion,
+              let adjustment = PhotoAssetAdjustmentVersion.adjustmentTimestamp(of: provenVersion) else {
+            self.init(iCloudId: iCloudId, createdAt: nil, sourceChecksum: sourceChecksum)
+            return
+        }
+        self.init(
+            iCloudId: iCloudId,
+            createdAt: asset.creationDate,
+            adjustmentTime: adjustment.date,
+            latitude: asset.location?.coordinate.latitude,
+            longitude: asset.location?.coordinate.longitude,
+            sourceChecksum: sourceChecksum
+        )
     }
 
     func encode(to encoder: Encoder) throws {
@@ -86,6 +113,7 @@ class ImmichAPIService: NSObject {
         iCloudId: String? = nil,
         latitude: Double? = nil,
         longitude: Double? = nil,
+        adjustmentTime: Date? = nil,
         livePhotoVideoId: String? = nil,
         progressHandler: ((Double) -> Void)? = nil,
         onTransferStarted: (() -> Void)? = nil,
@@ -168,6 +196,7 @@ class ImmichAPIService: NSObject {
             latitude: latitude,
             longitude: longitude,
             sourceChecksum: sourceChecksum,
+            adjustmentTime: adjustmentTime,
             livePhotoVideoId: livePhotoVideoId
         )
         let epilogueData = "\r\n--\(boundary)--\r\n".data(using: .utf8)!
@@ -271,6 +300,7 @@ class ImmichAPIService: NSObject {
         latitude: Double?,
         longitude: Double?,
         sourceChecksum: String?,
+        adjustmentTime: Date?,
         livePhotoVideoId: String?
     ) -> Data {
         var body = Data()
@@ -294,6 +324,7 @@ class ImmichAPIService: NSObject {
             let metadata = MobileAppMetadata(
                 iCloudId: iCloudId,
                 createdAt: createdAt,
+                adjustmentTime: adjustmentTime,
                 latitude: latitude,
                 longitude: longitude,
                 sourceChecksum: sourceChecksum
@@ -934,6 +965,7 @@ class ImmichAPIService: NSObject {
         return AssetMetadataStreamResult(
             iCloudIdUpserts: changes.iCloudIdUpserts,
             sourceChecksumUpserts: changes.sourceChecksumUpserts,
+            adjustmentVersionUpserts: changes.adjustmentVersionUpserts,
             iCloudIdDeletes: changes.iCloudIdDeletes,
             acksByType: parser.summary.acksByType,
             state: parser.summary.state
@@ -1029,7 +1061,18 @@ class ImmichAPIService: NSObject {
                     pending.sourceChecksumUpserts[assetId] = sourceChecksum.lowercased()
                     pendingCount += 1
                 }
-                guard pending.iCloudIdUpserts[assetId] != nil || pending.sourceChecksumUpserts[assetId] != nil else {
+                // Both apps write createdAt with every PhotoKit tuple; without
+                // it a missing adjustmentTime means unknown, not unedited.
+                if value["createdAt"] is String,
+                   let adjustmentVersion = PhotoAssetAdjustmentVersion.make(
+                       immichAdjustmentTime: value["adjustmentTime"] as? String
+                   ) {
+                    pending.adjustmentVersionUpserts[assetId] = adjustmentVersion
+                    pendingCount += 1
+                }
+                guard pending.iCloudIdUpserts[assetId] != nil
+                    || pending.sourceChecksumUpserts[assetId] != nil
+                    || pending.adjustmentVersionUpserts[assetId] != nil else {
                     return
                 }
                 collectLatestAck(from: object, into: &acksByType)
@@ -1356,6 +1399,7 @@ enum SyncStreamResultState {
 struct AssetMetadataStreamResult {
     let iCloudIdUpserts: [String: String]
     let sourceChecksumUpserts: [String: String]
+    var adjustmentVersionUpserts: [String: String] = [:]
     let iCloudIdDeletes: Set<String>
     let acksByType: [String: String]
     let state: SyncStreamResultState
@@ -1396,6 +1440,7 @@ struct SyncStreamSummary {
 struct AssetMetadataChanges {
     var iCloudIdUpserts: [String: String] = [:]
     var sourceChecksumUpserts: [String: String] = [:]
+    var adjustmentVersionUpserts: [String: String] = [:]
     var iCloudIdDeletes: Set<String> = []
 }
 

@@ -93,6 +93,9 @@ private struct UploadPreparation: @unchecked Sendable {
     let iCloudId: String?
     let latitude: Double?
     let longitude: Double?
+    /// Captured before any resource bytes are read: an edit that lands later
+    /// leaves the tag older than the bytes, which never matches on reuse.
+    let adjustmentVersion: String
 }
 
 /// One-shot hand-off of a paired video's Immich ID from its response callback
@@ -511,6 +514,7 @@ class UploadManager: ObservableObject {
         let asset = item.asset
         let localIdentifier = item.localIdentifier
         let metadata = await Task.detached(priority: .userInitiated) {
+            let adjustmentVersion = PhotoAssetAdjustmentVersion.make(for: asset)
             var resources = PhotoLibraryManager.shared.getUploadableResources(for: asset)
             // Immich links a Live Photo when the still is uploaded with the
             // paired video's asset ID, so the video must be uploaded first.
@@ -536,7 +540,8 @@ class UploadManager: ObservableObject {
                 timezone: timezone,
                 iCloudId: Self.getCloudIdentifier(for: asset),
                 latitude: asset.location?.coordinate.latitude,
-                longitude: asset.location?.coordinate.longitude
+                longitude: asset.location?.coordinate.longitude,
+                adjustmentVersion: adjustmentVersion
             )
         }.value
         let resources = metadata.resources
@@ -607,6 +612,8 @@ class UploadManager: ObservableObject {
                             iCloudId: metadata.iCloudId,
                             latitude: metadata.latitude,
                             longitude: metadata.longitude,
+                            adjustmentTime: PhotoAssetAdjustmentVersion
+                                .adjustmentTimestamp(of: metadata.adjustmentVersion)?.date,
                             livePhotoVideoId: linkedVideoId,
                             progressHandler: { progress in
                                 let baseProgress = Double(currentIndex) / Double(totalResources)

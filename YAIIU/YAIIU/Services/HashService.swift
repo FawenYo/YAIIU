@@ -119,6 +119,29 @@ enum AssetResourceSelector {
     }
 }
 
+/// Reuses a server checksum for a local asset that has no cached hash, such
+/// as after a reinstall. Sound because the server asset carries the exact
+/// PhotoKit adjustment version its bytes were read at: the same iCloud asset
+/// at the same version has the same bytes, so hashing would yield this value.
+enum ICloudChecksumReuse {
+    static func checksum(
+        adjustmentVersion: String,
+        isVideo: Bool,
+        hasRAWCompanion: Bool,
+        candidates: [VersionedServerChecksum]
+    ) -> String? {
+        // The hash cache needs both halves of a JPEG+RAW pair, and both are
+        // IMAGE assets that type alone cannot tell apart.
+        guard !hasRAWCompanion else { return nil }
+        // A Live Photo's paired video shares the still's iCloud ID.
+        let expectedType = isVideo ? "VIDEO" : "IMAGE"
+        let checksums = Set(candidates.lazy
+            .filter { $0.adjustmentVersion == adjustmentVersion && $0.assetType == expectedType }
+            .map(\.checksum))
+        return checksums.count == 1 ? checksums.first : nil
+    }
+}
+
 class HashService {
     static let shared = HashService()
 
