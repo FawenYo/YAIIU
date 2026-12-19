@@ -101,18 +101,19 @@ final class CloudIdSyncService {
         var updateItems: [MetadataUpdateItem] = []
         for (localId, immichId) in mappings {
             guard let cloudId = allCloudIds[localId] else { continue }
-            let state = states[immichId]
+            // A PUT replaces the whole value, including another app's PhotoKit
+            // tuple, so assets whose server value is unknown are left alone, as
+            // are those that already state this iCloud ID and a version this
+            // device cannot improve.
+            guard let state = states[immichId] else { continue }
             let asset = assetsById[localId]
-            // Cached assets that already state this iCloud ID and a version
-            // this device cannot improve are left untouched: a PUT replaces
-            // the whole value, including another app's PhotoKit tuple.
-            if let state, state.iCloudId == cloudId,
+            if state.iCloudId == cloudId,
                !(state.needsAdjustmentTimePublish && asset != nil) { continue }
             let metadata = MobileAppMetadata(
                 iCloudId: cloudId,
                 sourceChecksum: sourceChecksums[immichId],
                 asset: asset,
-                provenVersion: state?.provenAdjustmentVersion
+                provenVersion: state.provenAdjustmentVersion
             )
             let item = MetadataUpdateItem(
                 assetId: immichId,
