@@ -333,6 +333,29 @@ final class ServerAssetRepositoryTests: XCTestCase {
         XCTAssertFalse(candidates?.contains(where: { $0.assetId == "foreign" }) ?? true)
     }
 
+    func testUploadedAssetMappingsCoverPrimaryUploadsOnly() {
+        execute("""
+            INSERT INTO uploaded_assets (asset_id, resource_type, filename, immich_id, uploaded_at)
+            VALUES ('heic', 'heic', 'IMG_1.HEIC', 'heic-still', 1),
+                   ('jpeg-raw', 'jpeg', 'IMG_2.JPG', 'jpeg-still', 3),
+                   ('jpeg-raw', 'raw', 'IMG_2.CR3', 'jpeg-raw-companion', 4),
+                   ('live', 'video', 'IMG_3.MOV', 'live-motion', 5),
+                   ('live', 'heic', 'IMG_3.HEIC', 'live-still', 6),
+                   ('movie', 'video', 'IMG_4.MOV', 'movie-video', 7),
+                   ('png', 'png', 'IMG_5.PNG', 'png-still', 8),
+                   ('legacy', 'primary', 'IMG_6.JPG', 'legacy-primary', 9);
+            """)
+        let done = expectation(description: "mappings")
+        var mappings: [(localIdentifier: String, immichId: String)] = []
+        uploadRepository.getAllUploadedAssetMappingsAsync { mappings = $0; done.fulfill() }
+        wait(for: [done], timeout: 5)
+
+        XCTAssertEqual(Set(mappings.map { "\($0.localIdentifier)=\($0.immichId)" }), [
+            "heic=heic-still", "jpeg-raw=jpeg-still",
+            "live=live-still", "movie=movie-video", "png=png-still", "legacy=legacy-primary"
+        ])
+    }
+
     func testBatchVerificationKeepsCheckedAndOutsideRowsAndUsesUploadReceipt() {
         execute("""
             INSERT INTO hash_cache (asset_id, sha1_hash, calculated_at, checked_at, is_on_server)

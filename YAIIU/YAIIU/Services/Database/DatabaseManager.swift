@@ -68,10 +68,6 @@ final class DatabaseManager {
         uploadRepo.getUploadRecords(for: localIdentifier)
     }
 
-    func getAllUploadedAssetMappings() -> [(localIdentifier: String, immichId: String)] {
-        uploadRepo.getAllUploadedAssetMappings()
-    }
-
     func unlinkedLivePhotoPairs() -> [(localIdentifier: String, stillId: String, videoId: String)] {
         uploadRepo.unlinkedLivePhotoPairs()
     }
