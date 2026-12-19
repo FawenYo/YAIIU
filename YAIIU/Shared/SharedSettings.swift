@@ -21,6 +21,7 @@ class SharedSettings {
     private let uploadedAssetIdentifiersKey = "immich_uploaded_asset_identifiers"
     private let lastAppVersionKey = "yaiiu_last_app_version"
     private let cloudIdSyncCompletedKey = "yaiiu_cloud_id_sync_completed"
+    private let adjustmentTimeBackfillCompletedKey = "yaiiu_adjustment_time_backfill_completed"
     private let lastBackgroundUploadAtKey = "yaiiu_last_background_upload_at"
     private let logLevelKey = "yaiiu_log_level"
     
@@ -185,6 +186,17 @@ class SharedSettings {
         }
         set {
             userDefaults?.set(newValue, forKey: cloudIdSyncCompletedKey)
+        }
+    }
+
+    /// Whether uploads made before mobile-app metadata carried adjustmentTime
+    /// have had their hash-proven PhotoKit tuple published.
+    var adjustmentTimeBackfillCompleted: Bool {
+        get {
+            return userDefaults?.bool(forKey: adjustmentTimeBackfillCompletedKey) ?? false
+        }
+        set {
+            userDefaults?.set(newValue, forKey: adjustmentTimeBackfillCompletedKey)
         }
     }
     

@@ -68,10 +68,6 @@ final class DatabaseManager {
         uploadRepo.getUploadRecords(for: localIdentifier)
     }
 
-    func getAllUploadedAssetMappings() -> [(localIdentifier: String, immichId: String)] {
-        uploadRepo.getAllUploadedAssetMappings()
-    }
-
     func unlinkedLivePhotoPairs() -> [(localIdentifier: String, stillId: String, videoId: String)] {
         uploadRepo.unlinkedLivePhotoPairs()
     }
@@ -404,6 +400,15 @@ final class DatabaseManager {
     func updateSourceChecksums(_ sourceChecksumsByImmichId: [String: String]) -> Bool {
         serverRepo.updateSourceChecksums(sourceChecksumsByImmichId)
     }
+
+    @discardableResult
+    func updateAdjustmentVersions(_ adjustmentVersionsByImmichId: [String: String]) -> Bool {
+        serverRepo.updateAdjustmentVersions(adjustmentVersionsByImmichId)
+    }
+
+    func serverMetadataStates(for immichIds: [String]) -> [String: ServerMetadataState] {
+        serverRepo.metadataStates(for: immichIds)
+    }
     
     @discardableResult
     func deleteServerAssets(_ immichIds: [String], retainingMetadata: Bool) -> Bool {
@@ -454,8 +459,8 @@ final class DatabaseManager {
         serverRepo.getChecksumByICloudId(iCloudId)
     }
     
-    func getChecksumsByICloudIds(_ iCloudIds: [String]) -> [String: String] {
-        serverRepo.getChecksumsByICloudIds(iCloudIds)
+    func versionedChecksums(forICloudIds iCloudIds: [String], ownerId: String) -> [VersionedServerChecksum] {
+        serverRepo.versionedChecksums(forICloudIds: iCloudIds, ownerId: ownerId)
     }
     
     // MARK: - Favorite Sync Management

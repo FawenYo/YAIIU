@@ -333,6 +333,29 @@ final class ServerAssetRepositoryTests: XCTestCase {
         XCTAssertFalse(candidates?.contains(where: { $0.assetId == "foreign" }) ?? true)
     }
 
+    func testUploadedAssetMappingsCoverPrimaryUploadsOnly() {
+        execute("""
+            INSERT INTO uploaded_assets (asset_id, resource_type, filename, immich_id, uploaded_at)
+            VALUES ('heic', 'heic', 'IMG_1.HEIC', 'heic-still', 1),
+                   ('jpeg-raw', 'jpeg', 'IMG_2.JPG', 'jpeg-still', 3),
+                   ('jpeg-raw', 'raw', 'IMG_2.CR3', 'jpeg-raw-companion', 4),
+                   ('live', 'video', 'IMG_3.MOV', 'live-motion', 5),
+                   ('live', 'heic', 'IMG_3.HEIC', 'live-still', 6),
+                   ('movie', 'video', 'IMG_4.MOV', 'movie-video', 7),
+                   ('png', 'png', 'IMG_5.PNG', 'png-still', 8),
+                   ('legacy', 'primary', 'IMG_6.JPG', 'legacy-primary', 9);
+            """)
+        let done = expectation(description: "mappings")
+        var mappings: [(localIdentifier: String, immichId: String)] = []
+        uploadRepository.getAllUploadedAssetMappingsAsync { mappings = $0; done.fulfill() }
+        wait(for: [done], timeout: 5)
+
+        XCTAssertEqual(Set(mappings.map { "\($0.localIdentifier)=\($0.immichId)" }), [
+            "heic=heic-still", "jpeg-raw=jpeg-still",
+            "live=live-still", "movie=movie-video", "png=png-still", "legacy=legacy-primary"
+        ])
+    }
+
     func testBatchVerificationKeepsCheckedAndOutsideRowsAndUsesUploadReceipt() {
         execute("""
             INSERT INTO hash_cache (asset_id, sha1_hash, calculated_at, checked_at, is_on_server)
@@ -398,6 +421,87 @@ final class ServerAssetRepositoryTests: XCTestCase {
         let video = candidates?.first(where: { $0.assetId == "video-only" })
         XCTAssertEqual(video?.immichId, "live-video")
         XCTAssertEqual(video?.serverICloudId, "video-cloud")
+    }
+
+    func testAdjustmentVersionIsStagedMergedAndRetainedThroughTrash() {
+        XCTAssertTrue(repository.updateAdjustmentVersions(["asset-1": "adj:100"]))
+        XCTAssertTrue(repository.saveServerAssets([
+            ServerAssetRecord(immichId: "asset-1", checksum: "c", iCloudId: "cloud-1", ownerId: "owner-1"),
+        ]))
+        XCTAssertTrue(repository.deleteServerAssets(["asset-1"], retainingMetadata: true))
+        XCTAssertTrue(repository.saveServerAssets([
+            ServerAssetRecord(immichId: "asset-1", checksum: "c", ownerId: "owner-1"),
+        ]))
+
+        XCTAssertEqual(
+            repository.versionedChecksums(forICloudIds: ["cloud-1"], ownerId: "owner-1"),
+            [VersionedServerChecksum(iCloudId: "cloud-1", adjustmentVersion: "adj:100", assetType: nil, checksum: "c")]
+        )
+    }
+
+    func testVersionedChecksumsRequireVersionAndOwnerAndPreferSourceChecksum() {
+        XCTAssertTrue(repository.saveServerAssets([
+            ServerAssetRecord(immichId: "rewritten", checksum: "server", sourceChecksum: "source",
+                              assetType: "IMAGE", iCloudId: "cloud-1", ownerId: "owner-1"),
+            ServerAssetRecord(immichId: "unversioned", checksum: "legacy",
+                              assetType: "IMAGE", iCloudId: "cloud-1", ownerId: "owner-1"),
+            ServerAssetRecord(immichId: "partner", checksum: "partner",
+                              assetType: "IMAGE", iCloudId: "cloud-1", ownerId: "owner-2"),
+        ]))
+        XCTAssertTrue(repository.updateAdjustmentVersions(["rewritten": "adj:none", "partner": "adj:none"]))
+
+        XCTAssertEqual(
+            repository.versionedChecksums(forICloudIds: ["cloud-1"], ownerId: "owner-1"),
+            [VersionedServerChecksum(iCloudId: "cloud-1", adjustmentVersion: "adj:none", assetType: "IMAGE", checksum: "source")]
+        )
+    }
+
+    func testMetadataStateProvesVersionOnlyByByteEquality() {
+        XCTAssertTrue(repository.saveServerAssets([
+            ServerAssetRecord(immichId: "same-bytes", checksum: "hash-a", ownerId: "owner-1"),
+            ServerAssetRecord(immichId: "older-upload", checksum: "hash-old", ownerId: "owner-1"),
+        ]))
+        XCTAssertTrue(repository.updateAdjustmentVersions(["same-bytes": "adj:1", "older-upload": "adj:1"]))
+        execute("""
+            INSERT INTO hash_cache (asset_id, sha1_hash, calculated_at, asset_adjustment_version)
+            VALUES ('local-a', 'hash-a', 0, 'adj:2'), ('local-b', 'hash-new', 0, 'adj:2');
+            INSERT INTO uploaded_assets (asset_id, resource_type, filename, immich_id, uploaded_at)
+            VALUES ('local-a', 'jpeg', 'a.jpg', 'same-bytes', 1), ('local-b', 'jpeg', 'b.jpg', 'older-upload', 1);
+            """)
+
+        // An edited asset's receipt still points at the older upload; only
+        // byte equality may attach the current local version.
+        let states = repository.metadataStates(for: ["same-bytes", "older-upload", "missing"])
+        XCTAssertEqual(states, [
+            "same-bytes": ServerMetadataState(iCloudId: nil, adjustmentVersion: "adj:1", provenAdjustmentVersion: "adj:2"),
+            "older-upload": ServerMetadataState(iCloudId: nil, adjustmentVersion: "adj:1", provenAdjustmentVersion: nil),
+        ])
+        XCTAssertEqual(states["same-bytes"]?.needsAdjustmentTimePublish, true)
+        XCTAssertEqual(states["older-upload"]?.needsAdjustmentTimePublish, false)
+    }
+
+    func testBatchMetadataCandidateVerifiesVersionOnlyOnHashMatch() {
+        XCTAssertTrue(repository.saveServerAssets([
+            ServerAssetRecord(immichId: "by-hash", checksum: "hash-a", ownerId: "owner-1"),
+            ServerAssetRecord(immichId: "by-receipt", checksum: "elsewhere", ownerId: "owner-1"),
+        ]))
+        XCTAssertTrue(repository.updateAdjustmentVersions(["by-receipt": "adj:1"]))
+        execute("""
+            INSERT INTO hash_cache (asset_id, sha1_hash, calculated_at, asset_adjustment_version)
+            VALUES ('hash-asset', 'hash-a', 0, 'adj:5'), ('receipt-asset', 'hash-b', 0, 'adj:6');
+            INSERT INTO uploaded_assets (asset_id, resource_type, filename, immich_id, uploaded_at)
+            VALUES ('receipt-asset', 'primary', 'b.jpg', 'by-receipt', 1);
+            """)
+
+        let candidates = hashRepository.verifyHashCacheBatch(
+            identifiers: ["hash-asset", "receipt-asset"], ownerId: "owner-1"
+        ) ?? []
+        let byHash = candidates.first { $0.assetId == "hash-asset" }
+        XCTAssertEqual(byHash?.verifiedAdjustmentVersion, "adj:5")
+        XCTAssertEqual(byHash?.needsAdjustmentTimePublish, true)
+        let byReceipt = candidates.first { $0.assetId == "receipt-asset" }
+        XCTAssertNil(byReceipt?.verifiedAdjustmentVersion)
+        XCTAssertEqual(byReceipt?.needsAdjustmentTimePublish, false)
     }
 
     func testMetadataRetryInvalidatesOnlyRequestedLocalHashes() async {

@@ -285,19 +285,6 @@ final class UploadRecordRepository {
     
     /// Returns all uploaded asset mappings (local identifier -> immich ID).
     /// Used for iCloud ID sync to find which assets need metadata updates.
-    func getAllUploadedAssetMappings() -> [(localIdentifier: String, immichId: String)] {
-        connection.ensureInitialized()
-        var mappings: [(String, String)] = []
-        
-        connection.dbQueue.sync { [weak self] in
-            guard let self = self else { return }
-            mappings = self.getAllUploadedAssetMappingsInternal()
-        }
-        
-        return mappings
-    }
-    
-    /// Async version for background processing.
     /// Note: completion is called on the database queue, not the main queue.
     func getAllUploadedAssetMappingsAsync(completion: @escaping ([(localIdentifier: String, immichId: String)]) -> Void) {
         connection.dbQueue.async { [weak self] in
@@ -388,12 +375,18 @@ final class UploadRecordRepository {
         return allIds
     }
 
+    /// Receipts of an asset's primary upload: the photo, or the video when it
+    /// is the only primary. RAW companions and Live Photo motion are excluded.
     private func getAllUploadedAssetMappingsInternal() -> [(localIdentifier: String, immichId: String)] {
         let sql = """
-        SELECT DISTINCT asset_id, immich_id FROM uploaded_assets
-        WHERE asset_id != '' AND asset_id IS NOT NULL
-        AND immich_id != '' AND immich_id IS NOT NULL
-        AND resource_type = 'primary';
+        SELECT DISTINCT u.asset_id, u.immich_id FROM uploaded_assets u
+        WHERE u.asset_id != '' AND u.asset_id IS NOT NULL
+        AND u.immich_id != '' AND u.immich_id IS NOT NULL
+        AND u.resource_type != 'raw'
+        AND (u.resource_type != 'video' OR NOT EXISTS (
+            SELECT 1 FROM uploaded_assets p
+            WHERE p.asset_id = u.asset_id AND p.resource_type NOT IN ('raw', 'video')
+        ));
         """
         var statement: OpaquePointer?
         var mappings: [(String, String)] = []

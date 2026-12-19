@@ -10,6 +10,16 @@ final class CloudIdSyncService {
     private let batchSize = 500
     
     private init() {}
+
+    struct PartialFailure: LocalizedError {
+        let failedBatches: Int
+        let totalBatches: Int
+        let updated: Int
+
+        var errorDescription: String? {
+            "\(failedBatches) of \(totalBatches) metadata batches failed (\(updated) assets updated)"
+        }
+    }
     
     // MARK: - Public Interface
     
@@ -19,6 +29,7 @@ final class CloudIdSyncService {
     ///   - apiKey: The API key for authentication.
     ///   - progressHandler: Optional callback for progress updates (0.0 to 1.0).
     /// - Returns: The number of assets successfully updated.
+    /// - Throws: `PartialFailure` after all batches ran if any of them failed.
     @available(iOS 16, *)
     func syncCloudIds(
         serverURL: String,
@@ -45,8 +56,7 @@ final class CloudIdSyncService {
         progressHandler?(0.05, "Found \(mappings.count) assets")
         
         // Collect local identifiers
-        let localIdentifiers = mappings.map { $0.localIdentifier }
-        let localToImmich = Dictionary(mappings, uniquingKeysWith: { first, _ in first })
+        let localIdentifiers = Array(Set(mappings.map(\.localIdentifier)))
         
         // Get iCloud IDs in batches to avoid memory pressure
         var allCloudIds: [String: String] = [:]
@@ -75,17 +85,35 @@ final class CloudIdSyncService {
         
         // The server replaces the whole mobile-app value on PUT; carry the
         // cached source checksum so metadata-only updates never drop it.
-        let sourceChecksums = DatabaseManager.shared.sourceChecksums(for: Array(localToImmich.values))
+        let immichIds = mappings.map(\.immichId)
+        let sourceChecksums = DatabaseManager.shared.sourceChecksums(for: immichIds)
+        let states = DatabaseManager.shared.serverMetadataStates(for: immichIds)
+        // Any PUT replaces the whole value, so every update that can state a
+        // proven version must carry the tuple.
+        let tupleIds = Set(mappings.lazy
+            .filter { PhotoAssetAdjustmentVersion.isPublishable(states[$0.immichId]?.provenAdjustmentVersion) }
+            .map(\.localIdentifier))
+        var assetsById: [String: PHAsset] = [:]
+        if !tupleIds.isEmpty {
+            PHAsset.fetchAssets(withLocalIdentifiers: Array(tupleIds), options: .includingAllBurstAssets())
+                .enumerateObjects { asset, _, _ in assetsById[asset.localIdentifier] = asset }
+        }
         var updateItems: [MetadataUpdateItem] = []
-        for (localId, cloudId) in allCloudIds {
-            guard let immichId = localToImmich[localId] else { continue }
+        for (localId, immichId) in mappings {
+            guard let cloudId = allCloudIds[localId] else { continue }
+            // A PUT replaces the whole value, including another app's PhotoKit
+            // tuple, so assets whose server value is unknown are left alone, as
+            // are those that already state this iCloud ID and a version this
+            // device cannot improve.
+            guard let state = states[immichId] else { continue }
+            let asset = assetsById[localId]
+            if state.iCloudId == cloudId,
+               !(state.needsAdjustmentTimePublish && asset != nil) { continue }
             let metadata = MobileAppMetadata(
                 iCloudId: cloudId,
-                createdAt: nil,
-                adjustmentTime: nil,
-                latitude: nil,
-                longitude: nil,
-                sourceChecksum: sourceChecksums[immichId]
+                sourceChecksum: sourceChecksums[immichId],
+                asset: asset,
+                provenVersion: state.provenAdjustmentVersion
             )
             let item = MetadataUpdateItem(
                 assetId: immichId,
@@ -104,6 +132,7 @@ final class CloudIdSyncService {
         
         // Send updates in batches
         var totalUpdated = 0
+        var failedBatches = 0
         let updateBatches = (updateItems.count + batchSize - 1) / batchSize
         
         for batchIndex in 0..<updateBatches {
@@ -123,11 +152,14 @@ final class CloudIdSyncService {
                 totalUpdated += batch.count
             } catch {
                 logError("Failed to update batch \(batchIndex + 1): \(error.localizedDescription)", category: .sync)
-                // Continue with other batches even if one fails
+                failedBatches += 1
             }
         }
-        
+
         progressHandler?(1.0, "Completed")
+        if failedBatches > 0 {
+            throw PartialFailure(failedBatches: failedBatches, totalBatches: updateBatches, updated: totalUpdated)
+        }
         logInfo("iCloud ID sync completed: \(totalUpdated) assets updated", category: .sync)
         
         return totalUpdated

@@ -71,6 +71,30 @@ modification date and never overwrites an existing row. After the import,
 This works because Immich clears `checksum` whenever `adjustment_time` changes. A non-NULL
 Immich checksum therefore always belongs to the `adjustment_time` on the same row.
 
+## Server metadata (reuse after reinstall)
+
+Uploads and metadata updates write the official app's `mobile-app` tuple: `iCloudId`, `createdAt`,
+`adjustmentTime` (whole seconds, omitted when unedited), `latitude`, `longitude`, plus YAIIU's
+`sourceChecksum`. Background uploads send `X-Adjustment-Time` and immich-proxy writes it. An
+edited asset's background upload also sends its original resource; that resource omits
+`X-Adjustment-Time`, because its bytes are the unedited version's primary bytes, not the edit's.
+
+- Reading: the sync parser derives `server_assets_cache.adjustment_version` with
+  `make(immichAdjustmentTime:)`, only when `createdAt` is present. Without `createdAt`, a missing
+  `adjustmentTime` means unknown, not unedited.
+- Writing on update: a metadata PUT replaces the whole value, so the tuple is written only when a
+  local hash equal to the server bytes proves an `adj:` version (`ServerMetadataState`,
+  `CloudMetadataCandidate.needsAdjustmentTimePublish`). Receipt matches do not prove anything,
+  because the asset may have been edited after upload. Earlier uploads are backfilled once through
+  the iCloud ID sync (`adjustmentTimeBackfillCompleted`), after the first server sync.
+- Reuse: `HashManager.tryICloudIdMatching` saves a server checksum without hashing when the asset
+  has no cached hash, its iCloud ID and current version equal a server asset owned by the user, the
+  media type matches, exactly one checksum qualifies, and there is no RAW companion
+  (`ICloudChecksumReuse`).
+- Limit: uploads made before this tuple existed state `createdAt` without `adjustmentTime`. If such
+  an asset was edited before upload and later reverted, it matches the edited server bytes. The
+  official app accepts the same case.
+
 ## Known limits
 
 - A media byte replacement without an adjustment is not detected. Immich accepts the same limit.
