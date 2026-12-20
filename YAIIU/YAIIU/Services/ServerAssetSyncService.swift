@@ -39,10 +39,7 @@ protocol ServerAssetSyncStore {
     func clearServerAssetsCache() -> Bool
     func saveServerAssets(_ assets: [ServerAssetRecord], syncType: String) -> Bool
     func deleteServerAssets(_ immichIds: [String], retainingMetadata: Bool) -> Bool
-    func updateICloudIds(_ iCloudIdsByImmichId: [String: String]) -> Bool
-    func clearICloudIds(for immichIds: Set<String>) -> Bool
-    func updateSourceChecksums(_ sourceChecksumsByImmichId: [String: String]) -> Bool
-    func updateAdjustmentVersions(_ adjustmentVersionsByImmichId: [String: String]) -> Bool
+    func applyMetadataChanges(_ changes: AssetMetadataChanges) -> Bool
     func pendingSourceChecksums(for immichIds: [String]) -> [String]
     func saveSyncMetadata(lastSyncTime: Date, syncType: String, userId: String, serverURL: String, totalAssets: Int, lastAck: String?) -> Bool
     func getServerAssetsCacheCount() -> Int
@@ -478,17 +475,8 @@ class ServerAssetSyncService {
             }
         }
 
-        guard dbManager.updateICloudIds(changes.iCloudIdUpserts) else {
-            throw SyncError.syncFailed(reason: "Failed to persist iCloud ID updates")
-        }
-        guard dbManager.clearICloudIds(for: changes.iCloudIdDeletes) else {
-            throw SyncError.syncFailed(reason: "Failed to persist iCloud ID deletions")
-        }
-        guard dbManager.updateSourceChecksums(changes.sourceChecksumUpserts) else {
-            throw SyncError.syncFailed(reason: "Failed to persist source checksum updates")
-        }
-        guard dbManager.updateAdjustmentVersions(changes.adjustmentVersionUpserts) else {
-            throw SyncError.syncFailed(reason: "Failed to persist adjustment version updates")
+        guard dbManager.applyMetadataChanges(changes) else {
+            throw SyncError.syncFailed(reason: "Failed to persist asset metadata updates")
         }
     }
 

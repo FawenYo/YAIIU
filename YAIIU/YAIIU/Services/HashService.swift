@@ -67,8 +67,10 @@ struct AssetResources {
 
 enum AssetResourceSelector {
     static func select(for asset: PHAsset) -> AssetResources? {
-        let resources = PHAssetResource.assetResources(for: asset)
+        select(for: asset, resources: PHAssetResource.assetResources(for: asset))
+    }
 
+    static func select(for asset: PHAsset, resources: [PHAssetResource]) -> AssetResources? {
         var primaryResource: PHAssetResource?
         var rawResource: PHAssetResource?
 
@@ -119,25 +121,93 @@ enum AssetResourceSelector {
     }
 }
 
-/// Reuses a server checksum for a local asset that has no cached hash, such
+/// Reuses server checksums for a local asset that has no cached hash, such
 /// as after a reinstall. Sound because the server asset carries the exact
 /// PhotoKit adjustment version its bytes were read at: the same iCloud asset
 /// at the same version has the same bytes, so hashing would yield this value.
 enum ICloudChecksumReuse {
-    static func checksum(
+    struct Hashes: Equatable {
+        let primary: String
+        let raw: String?
+    }
+
+    struct ResourceFilenames {
+        let primary: String
+        let raw: String?
+    }
+
+    enum Match: Equatable {
+        case reused(Hashes)
+        /// The primary is proven, but no RAW states this iCloud ID; resolve it
+        /// with `rawCompanion` from the primary's capture time.
+        case needsRAWCompanion(primary: String, fileCreatedAt: String, rawFilename: String)
+    }
+
+    /// `resourceFilenames` lists PhotoKit resources, the expensive step, so it
+    /// runs only after the server holds a candidate at this exact version;
+    /// nil means the asset has no plannable resources.
+    static func match(
         adjustmentVersion: String,
         isVideo: Bool,
-        hasRAWCompanion: Bool,
-        candidates: [VersionedServerChecksum]
-    ) -> String? {
-        // The hash cache needs both halves of a JPEG+RAW pair, and both are
-        // IMAGE assets that type alone cannot tell apart.
-        guard !hasRAWCompanion else { return nil }
+        candidates: [VersionedServerChecksum],
+        resourceFilenames: () -> ResourceFilenames?
+    ) -> Match? {
         // A Live Photo's paired video shares the still's iCloud ID.
         let expectedType = isVideo ? "VIDEO" : "IMAGE"
+        let versioned = candidates.filter { $0.adjustmentVersion == adjustmentVersion && $0.assetType == expectedType }
+        guard !versioned.isEmpty, let filenames = resourceFilenames() else { return nil }
+
+        guard let rawFilename = filenames.raw else {
+            let checksums = Set(versioned.map(\.checksum))
+            return checksums.count == 1 ? checksums.first.map { .reused(Hashes(primary: $0, raw: nil)) } : nil
+        }
+        // The hash cache needs both halves of a JPEG+RAW pair. Both are IMAGE
+        // assets sharing one iCloud ID, so only their filenames tell them apart.
+        let primaries = versioned.filter { named($0, filenames.primary) }
+        let primaryChecksums = Set(primaries.map(\.checksum))
+        guard primaryChecksums.count == 1, let primary = primaryChecksums.first else { return nil }
+        if let raw = uniqueChecksum(in: versioned, filename: rawFilename) {
+            return .reused(Hashes(primary: primary, raw: raw))
+        }
+        let captureTimes = Set(primaries.map(\.fileCreatedAt))
+        guard captureTimes.count == 1, let fileCreatedAt = captureTimes.first ?? nil else { return nil }
+        return .needsRAWCompanion(primary: primary, fileCreatedAt: fileCreatedAt, rawFilename: rawFilename)
+    }
+
+    /// Older uploads stored a pair's RAW without mobile-app metadata. The
+    /// camera writes both files with one capture time, so the RAW's name at
+    /// the primary's exact fileCreatedAt identifies it; a RAW stating another
+    /// iCloud ID belongs to a different asset.
+    static func rawCompanion(
+        filename: String,
+        fileCreatedAt: String,
+        iCloudId: String,
+        candidates: [VersionedServerChecksum]
+    ) -> String? {
         let checksums = Set(candidates.lazy
-            .filter { $0.adjustmentVersion == adjustmentVersion && $0.assetType == expectedType }
+            .filter {
+                $0.assetType == "IMAGE" && $0.fileCreatedAt == fileCreatedAt
+                    && ($0.iCloudId == nil || $0.iCloudId.flatMap(cloudGuid(of:)) == cloudGuid(of: iCloudId))
+                    && named($0, filename)
+            }
             .map(\.checksum))
+        return checksums.count == 1 ? checksums.first : nil
+    }
+
+    /// PHCloudIdentifier strings are "<library-local UUID>:<n>:<iCloud GUID>".
+    /// The prefix changes when the local library is rebuilt or restored; the
+    /// GUID names the iCloud asset itself. nil when there is no GUID.
+    static func cloudGuid(of iCloudId: String) -> String? {
+        let guid = iCloudId.lastIndex(of: ":").map { iCloudId[iCloudId.index(after: $0)...] } ?? iCloudId[...]
+        return guid.isEmpty ? nil : String(guid)
+    }
+
+    private static func named(_ candidate: VersionedServerChecksum, _ filename: String) -> Bool {
+        candidate.originalFilename?.caseInsensitiveCompare(filename) == .orderedSame
+    }
+
+    private static func uniqueChecksum(in candidates: [VersionedServerChecksum], filename: String) -> String? {
+        let checksums = Set(candidates.lazy.filter { named($0, filename) }.map(\.checksum))
         return checksums.count == 1 ? checksums.first : nil
     }
 }

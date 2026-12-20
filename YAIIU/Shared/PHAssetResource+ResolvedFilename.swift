@@ -35,10 +35,25 @@ extension PHAssetResource {
         return Self.resolveEditedFilename(filename, asset: asset)
     }
 
+    /// Resolves "FullSizeRender" filenames from the asset's already-listed
+    /// resources; listing them is the dominant PhotoKit cost.
+    func resolvedFilename(among resources: [PHAssetResource]) -> String {
+        let filename = originalFilename
+        guard (filename as NSString).deletingPathExtension == "FullSizeRender" else {
+            return filename
+        }
+        return Self.resolveEditedFilename(filename, resources: resources)
+    }
+
     private static func resolveEditedFilename(
         _ filename: String, asset: PHAsset
     ) -> String {
-        let resources = PHAssetResource.assetResources(for: asset)
+        resolveEditedFilename(filename, resources: PHAssetResource.assetResources(for: asset))
+    }
+
+    private static func resolveEditedFilename(
+        _ filename: String, resources: [PHAssetResource]
+    ) -> String {
         let editedExtension = (filename as NSString).pathExtension
 
         // Prefer the photo companion resource (edited stills, Live Photos), then

@@ -282,6 +282,9 @@ enum L10n {
         static func processingComparing(_ current: Int, _ total: Int) -> String {
             return "photoGrid.processing.comparing".localized(with: current, total)
         }
+        static func processingAnalyzing(_ current: Int, _ total: Int) -> String {
+            return "photoGrid.processing.analyzing".localized(with: current, total)
+        }
         static var processingChecking: String { "photoGrid.processing.checking".localized }
         static var processingDefault: String { "photoGrid.processing.default".localized }
         static var permissionTitle: String { "photoGrid.permission.title".localized }

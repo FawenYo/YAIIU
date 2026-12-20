@@ -29,6 +29,44 @@ final class BackgroundUploadPolicyTests: XCTestCase {
         XCTAssertNil(PhotoAssetAdjustmentVersion.make(immichAdjustmentTime: "not-a-date"))
     }
 
+    func testImmichAdjustmentTimeParseMatchesISO8601Formatter() {
+        let reference = ISO8601DateFormatter()
+        reference.formatOptions = [.withInternetDateTime]
+        var generator = SystemRandomNumberGenerator()
+        for _ in 0..<5_000 {
+            let seconds = Int64.random(in: -2_000_000_000...4_000_000_000, using: &generator)
+            let offsetMinutes = [0, 60, 330, 480, 525, 840, -300, -570, -720].randomElement(using: &generator)!
+            let zone = TimeZone(secondsFromGMT: offsetMinutes * 60)!
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = zone
+            formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+            let base = formatter.string(from: Date(timeIntervalSince1970: TimeInterval(seconds)))
+            let fraction = ["", ".1", ".123", ".123456"].randomElement(using: &generator)!
+            let sign = offsetMinutes < 0 ? "-" : "+"
+            let hhmm = String(format: "%02d:%02d", abs(offsetMinutes) / 60, abs(offsetMinutes) % 60)
+            let suffix = offsetMinutes == 0 && Bool.random(using: &generator) ? "Z" : sign + hhmm
+            let text = base + fraction + suffix
+            let expected = reference.date(from: base + suffix).map {
+                PhotoAssetAdjustmentVersion.make(adjustmentTimestamp: $0)
+            }
+            XCTAssertEqual(PhotoAssetAdjustmentVersion.make(immichAdjustmentTime: text), expected, text)
+            XCTAssertEqual(expected, "adj:\(seconds)", text)
+        }
+        XCTAssertEqual(
+            PhotoAssetAdjustmentVersion.parseISO8601WholeSeconds("2024-02-29T23:59:59+0130"),
+            .utc(1_709_251_199 - 5_400)
+        )
+        XCTAssertEqual(
+            PhotoAssetAdjustmentVersion.parseISO8601WholeSeconds("2024-05-01T12:34:56.789"),
+            .local("2024-05-01T12:34:56")
+        )
+        for invalid in ["2024-05-01 12:34:56Z", "2024-05-01T12:34:56.Z", "2024-13-01T00:00:00Z",
+                        "2024-05-01T12:34:56+8:00", "2024-05-01T12:34:56Zjunk", "2024-05-01"] {
+            XCTAssertNil(PhotoAssetAdjustmentVersion.parseISO8601WholeSeconds(invalid), invalid)
+        }
+    }
+
     func testModificationDateFallbackNeverMatchesAdjustmentVersion() {
         let date = Date(timeIntervalSince1970: 1_714_566_896)
         XCTAssertNotEqual(

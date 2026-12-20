@@ -108,6 +108,13 @@ final class DatabaseManager {
         )
     }
     
+    func saveMultiResourceHashCaches(
+        _ entries: [HashCacheRepository.MultiResourceHashEntry],
+        verifiedOnServer: Bool = false
+    ) {
+        hashRepo.saveMultiResourceHashCaches(entries, verifiedOnServer: verifiedOnServer)
+    }
+
     @discardableResult
     func batchSaveHashCache(items: [(localIdentifier: String, sha1Hash: String, fileSize: Int64, syncStatus: String, adjustmentVersion: String?)]) -> Bool {
         hashRepo.batchSaveHashCache(items: items)
@@ -387,23 +394,8 @@ final class DatabaseManager {
     }
 
     @discardableResult
-    func updateICloudIds(_ iCloudIdsByImmichId: [String: String]) -> Bool {
-        serverRepo.updateICloudIds(iCloudIdsByImmichId)
-    }
-
-    @discardableResult
-    func clearICloudIds(for immichIds: Set<String>) -> Bool {
-        serverRepo.clearICloudIds(for: immichIds)
-    }
-
-    @discardableResult
-    func updateSourceChecksums(_ sourceChecksumsByImmichId: [String: String]) -> Bool {
-        serverRepo.updateSourceChecksums(sourceChecksumsByImmichId)
-    }
-
-    @discardableResult
-    func updateAdjustmentVersions(_ adjustmentVersionsByImmichId: [String: String]) -> Bool {
-        serverRepo.updateAdjustmentVersions(adjustmentVersionsByImmichId)
+    func applyMetadataChanges(_ changes: AssetMetadataChanges) -> Bool {
+        serverRepo.applyMetadataChanges(changes)
     }
 
     func serverMetadataStates(for immichIds: [String]) -> [String: ServerMetadataState] {
@@ -459,8 +451,16 @@ final class DatabaseManager {
         serverRepo.getChecksumByICloudId(iCloudId)
     }
     
-    func versionedChecksums(forICloudIds iCloudIds: [String], ownerId: String) -> [VersionedServerChecksum] {
-        serverRepo.versionedChecksums(forICloudIds: iCloudIds, ownerId: ownerId)
+    func serverChecksums(forICloudIds iCloudIds: [String], ownerId: String) -> [VersionedServerChecksum] {
+        serverRepo.serverChecksums(forICloudIds: iCloudIds, ownerId: ownerId)
+    }
+
+    func serverChecksums(forFilenames filenames: [String], ownerId: String) -> [VersionedServerChecksum] {
+        serverRepo.serverChecksums(forFilenames: filenames, ownerId: ownerId)
+    }
+
+    func serverChecksums(forICloudGuids guids: Set<String>, ownerId: String) -> [VersionedServerChecksum] {
+        serverRepo.serverChecksums(forICloudGuids: guids, ownerId: ownerId)
     }
     
     // MARK: - Favorite Sync Management

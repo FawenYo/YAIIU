@@ -70,13 +70,15 @@ enum PhotoGridProcessingStage: Equatable {
         if foregroundWorkPreparing {
             return .readingPhotoLibrary
         }
+        // Once the run size is known, show it even before the first item
+        // finishes: the first iCloud original can take minutes to download.
         if statusMessage.contains("分析") || statusMessage.contains("Analyzing") {
-            return total > 0 && processed > 0
+            return total > 0
                 ? .analyzing(current: processed, total: total)
                 : .preparingComparison
         }
         if statusMessage.contains("確認") || statusMessage.contains("Checking") {
-            return total > 0 && processed > 0
+            return total > 0
                 ? .checking(current: processed, total: total)
                 : .checking(current: 0, total: 0)
         }
@@ -994,12 +996,12 @@ struct PhotoGridView: View {
     private func getCompactProcessingStatusText() -> String {
         switch processingStage {
         case let .analyzing(current, total):
-            return current > 0 && total > 0
-                ? "\(current)/\(total)"
+            return total > 0
+                ? L10n.PhotoGrid.processingAnalyzing(current, total)
                 : L10n.PhotoGrid.processingPreparing
         case let .checking(current, total):
-            return current > 0 && total > 0
-                ? "\(current)/\(total)"
+            return total > 0
+                ? L10n.PhotoGrid.processingComparing(current, total)
                 : L10n.PhotoGrid.processingPreparing
         default:
             return L10n.PhotoGrid.processingPreparing
@@ -1009,11 +1011,11 @@ struct PhotoGridView: View {
     private func getProcessingStatusText() -> String {
         switch processingStage {
         case let .analyzing(current, total):
-            return total > 0 && current > 0
-                ? "\(current)/\(total)"
+            return total > 0
+                ? L10n.PhotoGrid.processingAnalyzing(current, total)
                 : L10n.PhotoGrid.processingPreparing
         case let .checking(current, total):
-            return total > 0 && current > 0
+            return total > 0
                 ? L10n.PhotoGrid.processingComparing(current, total)
                 : L10n.PhotoGrid.processingPreparing
         default:
@@ -1589,8 +1591,10 @@ struct PhotoGridView: View {
             var successCount = 0
             var skipCount = 0
 
-            for batchStart in stride(from: 0, to: updates.count, by: batchSize) {
-                let batch = Array(updates[batchStart..<min(batchStart + batchSize, updates.count)])
+            // Immich rejects a whole request when any one asset is not
+            // writable (partner or locked assets), so split until only the
+            // rejected assets are skipped.
+            func send(_ batch: ArraySlice<HashManager.PendingMetadataUpdate>) async throws {
                 let items = batch.map { update in
                     MetadataUpdateItem(
                         assetId: update.immichId,
@@ -1598,7 +1602,6 @@ struct PhotoGridView: View {
                         value: update.value
                     )
                 }
-
                 do {
                     try await ImmichAPIService.shared.updateBulkAssetMetadata(
                         items: items,
@@ -1607,8 +1610,21 @@ struct PhotoGridView: View {
                     )
                     successCount += batch.count
                 } catch ImmichAPIError.serverError(let statusCode, _) where statusCode == 400 || statusCode == 403 {
-                    // Skip batch containing partner assets we don't own
-                    skipCount += batch.count
+                    guard batch.count > 1 else {
+                        skipCount += 1
+                        return
+                    }
+                    let middle = batch.startIndex + batch.count / 2
+                    try await send(batch[batch.startIndex..<middle])
+                    try await send(batch[middle..<batch.endIndex])
+                }
+            }
+
+            for batchStart in stride(from: 0, to: updates.count, by: batchSize) {
+                let batch = updates[batchStart..<min(batchStart + batchSize, updates.count)]
+
+                do {
+                    try await send(batch)
                 } catch {
                     logWarning("Failed to update iCloud ID batch: \(error.localizedDescription)", category: .api)
                     // The hash check was committed before metadata upload.

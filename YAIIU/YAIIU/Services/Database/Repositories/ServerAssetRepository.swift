@@ -138,9 +138,12 @@ final class ServerAssetRepository {
                     adjustment_version)
             WHERE immich_id IN (SELECT immich_id FROM server_asset_metadata_pending);
             """,
+            // EXISTS probes the unique immich_id index per pending row; an IN
+            // subquery materializes every cached ID on each batch.
             """
             DELETE FROM server_asset_metadata_pending
-            WHERE immich_id IN (SELECT immich_id FROM server_assets_cache);
+            WHERE EXISTS (SELECT 1 FROM server_assets_cache s
+                          WHERE s.immich_id = server_asset_metadata_pending.immich_id);
             """,
         ]
         for sql in statements where sqlite3_exec(connection.db, sql, nil, nil, nil) != SQLITE_OK {
@@ -188,145 +191,19 @@ final class ServerAssetRepository {
 
     @discardableResult
     func updateICloudIds(_ iCloudIdsByImmichId: [String: String]) -> Bool {
-        guard !iCloudIdsByImmichId.isEmpty else { return true }
-
-        return connection.dbQueue.sync { [weak self] in
-            guard let self = self else { return false }
-
-            guard self.connection.beginTransaction() else {
-                logError("Failed to begin iCloud ID update transaction: \(self.connection.lastErrorMessage)", category: .database)
-                return false
-            }
-            let sql = "UPDATE server_assets_cache SET icloud_id = ? WHERE immich_id = ?;"
-            var statement: OpaquePointer?
-            var failed = false
-
-            guard sqlite3_prepare_v2(self.connection.db, sql, -1, &statement, nil) == SQLITE_OK else {
-                self.connection.rollbackTransaction()
-                logError("Failed to prepare iCloud ID updates: \(self.connection.lastErrorMessage)", category: .database)
-                return false
-            }
-            // No cached row yet: stage the value so saveServerAssets can merge it.
-            var pendingStatement: OpaquePointer?
-            guard sqlite3_prepare_v2(self.connection.db, "INSERT INTO server_asset_metadata_pending (immich_id, icloud_id) VALUES (?, ?) ON CONFLICT(immich_id) DO UPDATE SET icloud_id = excluded.icloud_id;", -1, &pendingStatement, nil) == SQLITE_OK else {
-                sqlite3_finalize(statement)
-                self.connection.rollbackTransaction()
-                logError("Failed to prepare pending metadata staging: \(self.connection.lastErrorMessage)", category: .database)
-                return false
-            }
-
-            for (immichId, iCloudId) in iCloudIdsByImmichId {
-                let stepped = autoreleasepool { () -> Bool in
-                    sqlite3_bind_text(statement, 1, (iCloudId as NSString).utf8String, -1, nil)
-                    sqlite3_bind_text(statement, 2, (immichId as NSString).utf8String, -1, nil)
-                    guard sqlite3_step(statement) == SQLITE_DONE else { return false }
-                    guard sqlite3_changes(self.connection.db) == 0 else { return true }
-                    defer {
-                        sqlite3_reset(pendingStatement)
-                        sqlite3_clear_bindings(pendingStatement)
-                    }
-                    sqlite3_bind_text(pendingStatement, 1, (immichId as NSString).utf8String, -1, nil)
-                    sqlite3_bind_text(pendingStatement, 2, (iCloudId as NSString).utf8String, -1, nil)
-                    return sqlite3_step(pendingStatement) == SQLITE_DONE
-                }
-                if !stepped {
-                    failed = true
-                    logError("Failed to update iCloud ID: \(self.connection.lastErrorMessage)", category: .database)
-                    break
-                }
-                sqlite3_reset(statement)
-                sqlite3_clear_bindings(statement)
-            }
-
-            sqlite3_finalize(statement)
-            sqlite3_finalize(pendingStatement)
-            if failed {
-                self.connection.rollbackTransaction()
-                return false
-            }
-
-            guard self.connection.commitTransaction() else {
-                logError("Failed to commit iCloud ID updates: \(self.connection.lastErrorMessage)", category: .database)
-                self.connection.rollbackTransaction()
-                return false
-            }
-            logDebug("Updated iCloud IDs for \(iCloudIdsByImmichId.count) cached assets", category: .database)
-            return true
-        }
+        applyMetadataChanges(AssetMetadataChanges(iCloudIdUpserts: iCloudIdsByImmichId))
     }
 
     @discardableResult
     func clearICloudIds(for immichIds: Set<String>) -> Bool {
-        guard !immichIds.isEmpty else { return true }
-
-        return connection.dbQueue.sync { [weak self] in
-            guard let self = self else { return false }
-
-            guard self.connection.beginTransaction() else {
-                logError("Failed to begin iCloud ID delete transaction: \(self.connection.lastErrorMessage)", category: .database)
-                return false
-            }
-            let sql = "UPDATE server_assets_cache SET icloud_id = NULL WHERE immich_id = ?;"
-            var statement: OpaquePointer?
-            var failed = false
-
-            guard sqlite3_prepare_v2(self.connection.db, sql, -1, &statement, nil) == SQLITE_OK else {
-                self.connection.rollbackTransaction()
-                logError("Failed to prepare iCloud ID deletes: \(self.connection.lastErrorMessage)", category: .database)
-                return false
-            }
-            // No cached row yet: stage the value so saveServerAssets can merge it.
-            var pendingStatement: OpaquePointer?
-            guard sqlite3_prepare_v2(self.connection.db, "UPDATE server_asset_metadata_pending SET icloud_id = NULL WHERE immich_id = ?;", -1, &pendingStatement, nil) == SQLITE_OK else {
-                sqlite3_finalize(statement)
-                self.connection.rollbackTransaction()
-                logError("Failed to prepare pending metadata staging: \(self.connection.lastErrorMessage)", category: .database)
-                return false
-            }
-
-            for immichId in immichIds {
-                let stepped = autoreleasepool { () -> Bool in
-                    sqlite3_bind_text(statement, 1, (immichId as NSString).utf8String, -1, nil)
-                    guard sqlite3_step(statement) == SQLITE_DONE else { return false }
-                    guard sqlite3_changes(self.connection.db) == 0 else { return true }
-                    defer {
-                        sqlite3_reset(pendingStatement)
-                        sqlite3_clear_bindings(pendingStatement)
-                    }
-                    sqlite3_bind_text(pendingStatement, 1, (immichId as NSString).utf8String, -1, nil)
-                    return sqlite3_step(pendingStatement) == SQLITE_DONE
-                }
-                if !stepped {
-                    failed = true
-                    logError("Failed to clear iCloud ID: \(self.connection.lastErrorMessage)", category: .database)
-                    break
-                }
-                sqlite3_reset(statement)
-                sqlite3_clear_bindings(statement)
-            }
-
-            sqlite3_finalize(statement)
-            sqlite3_finalize(pendingStatement)
-            if failed {
-                self.connection.rollbackTransaction()
-                return false
-            }
-
-            guard self.connection.commitTransaction() else {
-                logError("Failed to commit iCloud ID deletes: \(self.connection.lastErrorMessage)", category: .database)
-                self.connection.rollbackTransaction()
-                return false
-            }
-            logDebug("Cleared iCloud IDs for \(immichIds.count) cached assets", category: .database)
-            return true
-        }
+        applyMetadataChanges(AssetMetadataChanges(iCloudIdDeletes: immichIds))
     }
 
     /// Attach source checksums delivered by AssetMetadataV1 events. Values for
     /// rows missing from the cache are staged in `server_asset_metadata_pending`.
     @discardableResult
     func updateSourceChecksums(_ sourceChecksumsByImmichId: [String: String]) -> Bool {
-        updateMetadataColumn("source_checksum", values: sourceChecksumsByImmichId)
+        applyMetadataChanges(AssetMetadataChanges(sourceChecksumUpserts: sourceChecksumsByImmichId))
     }
 
     /// Attach PhotoKit adjustment versions derived from AssetMetadataV1 events.
@@ -334,81 +211,107 @@ final class ServerAssetRepository {
     /// so a later metadata value without one does not clear it.
     @discardableResult
     func updateAdjustmentVersions(_ adjustmentVersionsByImmichId: [String: String]) -> Bool {
-        updateMetadataColumn("adjustment_version", values: adjustmentVersionsByImmichId)
+        applyMetadataChanges(AssetMetadataChanges(adjustmentVersionUpserts: adjustmentVersionsByImmichId))
+    }
+
+    /// Applies one metadata batch in a single transaction. The updates touch
+    /// the same rows and index pages, so one commit writes each page once.
+    /// Values for rows missing from the cache are staged in
+    /// `server_asset_metadata_pending` for saveServerAssets to merge.
+    @discardableResult
+    func applyMetadataChanges(_ changes: AssetMetadataChanges) -> Bool {
+        guard !changes.iCloudIdUpserts.isEmpty || !changes.iCloudIdDeletes.isEmpty
+            || !changes.sourceChecksumUpserts.isEmpty || !changes.adjustmentVersionUpserts.isEmpty
+        else { return true }
+
+        return connection.dbQueue.sync {
+            guard connection.beginTransaction() else {
+                logError("Failed to begin metadata transaction: \(connection.lastErrorMessage)", category: .database)
+                return false
+            }
+            let applied = setMetadataColumnLocked("icloud_id", values: changes.iCloudIdUpserts)
+                && clearICloudIdsLocked(changes.iCloudIdDeletes)
+                && setMetadataColumnLocked("source_checksum", values: changes.sourceChecksumUpserts)
+                && setMetadataColumnLocked("adjustment_version", values: changes.adjustmentVersionUpserts)
+            guard applied else {
+                connection.rollbackTransaction()
+                return false
+            }
+            guard connection.commitTransaction() else {
+                logError("Failed to commit metadata updates: \(connection.lastErrorMessage)", category: .database)
+                connection.rollbackTransaction()
+                return false
+            }
+            return true
+        }
     }
 
     /// `column` must be a fixed column name present in both the cache and the
-    /// pending table; it is interpolated into SQL.
-    private func updateMetadataColumn(_ column: String, values: [String: String]) -> Bool {
+    /// pending table; it is interpolated into SQL. Runs inside the caller's
+    /// transaction on dbQueue.
+    private func setMetadataColumnLocked(_ column: String, values: [String: String]) -> Bool {
         guard !values.isEmpty else { return true }
+        let pendingSql = """
+        INSERT INTO server_asset_metadata_pending (immich_id, \(column)) VALUES (?2, ?1)
+        ON CONFLICT(immich_id) DO UPDATE SET \(column) = excluded.\(column);
+        """
+        return stepEachLocked(
+            column: column,
+            sql: "UPDATE server_assets_cache SET \(column) = ?1 WHERE immich_id = ?2;",
+            pendingSql: pendingSql,
+            rows: values.map { ($0.key, $0.value as String?) }
+        )
+    }
 
-        return connection.dbQueue.sync { [weak self] in
-            guard let self = self else { return false }
+    private func clearICloudIdsLocked(_ immichIds: Set<String>) -> Bool {
+        guard !immichIds.isEmpty else { return true }
+        return stepEachLocked(
+            column: "icloud_id",
+            sql: "UPDATE server_assets_cache SET icloud_id = NULL WHERE immich_id = ?2;",
+            pendingSql: "UPDATE server_asset_metadata_pending SET icloud_id = NULL WHERE immich_id = ?2;",
+            rows: immichIds.map { ($0, nil) }
+        )
+    }
 
-            guard self.connection.beginTransaction() else {
-                logError("Failed to begin \(column) update transaction: \(self.connection.lastErrorMessage)", category: .database)
-                return false
-            }
-            let sql = "UPDATE server_assets_cache SET \(column) = ? WHERE immich_id = ?;"
-            var statement: OpaquePointer?
-            var failed = false
+    /// Both statements bind the value as ?1 and the immich ID as ?2. A row
+    /// missing from the cache falls through to `pendingSql`.
+    private func stepEachLocked(column: String, sql: String, pendingSql: String, rows: [(String, String?)]) -> Bool {
+        var statement: OpaquePointer?
+        var pendingStatement: OpaquePointer?
+        defer {
+            sqlite3_finalize(statement)
+            sqlite3_finalize(pendingStatement)
+        }
+        guard sqlite3_prepare_v2(connection.db, sql, -1, &statement, nil) == SQLITE_OK,
+              sqlite3_prepare_v2(connection.db, pendingSql, -1, &pendingStatement, nil) == SQLITE_OK else {
+            logError("Failed to prepare \(column) updates: \(connection.lastErrorMessage)", category: .database)
+            return false
+        }
 
-            guard sqlite3_prepare_v2(self.connection.db, sql, -1, &statement, nil) == SQLITE_OK else {
-                self.connection.rollbackTransaction()
-                logError("Failed to prepare \(column) updates: \(self.connection.lastErrorMessage)", category: .database)
-                return false
-            }
-            // No cached row yet: stage the value so saveServerAssets can merge it.
-            let pendingSql = """
-            INSERT INTO server_asset_metadata_pending (immich_id, \(column)) VALUES (?, ?)
-            ON CONFLICT(immich_id) DO UPDATE SET \(column) = excluded.\(column);
-            """
-            var pendingStatement: OpaquePointer?
-            guard sqlite3_prepare_v2(self.connection.db, pendingSql, -1, &pendingStatement, nil) == SQLITE_OK else {
-                sqlite3_finalize(statement)
-                self.connection.rollbackTransaction()
-                logError("Failed to prepare pending metadata staging: \(self.connection.lastErrorMessage)", category: .database)
-                return false
-            }
-
-            for (immichId, value) in values {
-                let stepped = autoreleasepool { () -> Bool in
-                    sqlite3_bind_text(statement, 1, (value as NSString).utf8String, -1, nil)
-                    sqlite3_bind_text(statement, 2, (immichId as NSString).utf8String, -1, nil)
-                    guard sqlite3_step(statement) == SQLITE_DONE else { return false }
-                    guard sqlite3_changes(self.connection.db) == 0 else { return true }
-                    defer {
-                        sqlite3_reset(pendingStatement)
-                        sqlite3_clear_bindings(pendingStatement)
-                    }
-                    sqlite3_bind_text(pendingStatement, 1, (immichId as NSString).utf8String, -1, nil)
-                    sqlite3_bind_text(pendingStatement, 2, (value as NSString).utf8String, -1, nil)
-                    return sqlite3_step(pendingStatement) == SQLITE_DONE
-                }
-                if !stepped {
-                    failed = true
-                    logError("Failed to update \(column): \(self.connection.lastErrorMessage)", category: .database)
-                    break
-                }
+        func run(_ statement: OpaquePointer?, immichId: String, value: String?) -> Bool {
+            defer {
                 sqlite3_reset(statement)
                 sqlite3_clear_bindings(statement)
             }
-
-            sqlite3_finalize(statement)
-            sqlite3_finalize(pendingStatement)
-            if failed {
-                self.connection.rollbackTransaction()
-                return false
+            if let value {
+                sqlite3_bind_text(statement, 1, (value as NSString).utf8String, -1, nil)
             }
-
-            guard self.connection.commitTransaction() else {
-                logError("Failed to commit \(column) updates: \(self.connection.lastErrorMessage)", category: .database)
-                self.connection.rollbackTransaction()
-                return false
-            }
-            logDebug("Updated \(column) for \(values.count) cached assets", category: .database)
-            return true
+            sqlite3_bind_text(statement, 2, (immichId as NSString).utf8String, -1, nil)
+            return sqlite3_step(statement) == SQLITE_DONE
         }
+
+        for (immichId, value) in rows {
+            let stepped = autoreleasepool { () -> Bool in
+                guard run(statement, immichId: immichId, value: value) else { return false }
+                guard sqlite3_changes(connection.db) == 0 else { return true }
+                return run(pendingStatement, immichId: immichId, value: value)
+            }
+            if !stepped {
+                logError("Failed to update \(column): \(connection.lastErrorMessage)", category: .database)
+                return false
+            }
+        }
+        return true
     }
 
     /// Cached metadata of each server asset, plus the version of the local
@@ -767,23 +670,81 @@ final class ServerAssetRepository {
         return checksum
     }
     
-    /// Server assets owned by `ownerId` that carry both an iCloud ID and the
-    /// PhotoKit adjustment version their bytes were uploaded from.
-    func versionedChecksums(forICloudIds iCloudIds: [String], ownerId: String) -> [VersionedServerChecksum] {
-        guard !iCloudIds.isEmpty else { return [] }
+    /// Server assets owned by `ownerId` with one of these iCloud IDs, with the
+    /// PhotoKit adjustment version their bytes were uploaded from when known.
+    func serverChecksums(forICloudIds iCloudIds: [String], ownerId: String) -> [VersionedServerChecksum] {
+        serverChecksums(where: "icloud_id", in: iCloudIds, ownerId: ownerId)
+    }
+
+    /// Server assets owned by `ownerId` with one of these original filenames,
+    /// compared case-insensitively.
+    func serverChecksums(forFilenames filenames: [String], ownerId: String) -> [VersionedServerChecksum] {
+        serverChecksums(where: "original_filename COLLATE NOCASE", in: filenames, ownerId: ownerId)
+    }
+
+    /// Server assets owned by `ownerId` whose iCloud ID names one of these
+    /// iCloud GUIDs under any library-local prefix. The GUID is not indexed,
+    /// so this scans; it only serves the few IDs the exact lookup missed.
+    func serverChecksums(forICloudGuids guids: Set<String>, ownerId: String) -> [VersionedServerChecksum] {
+        guard !guids.isEmpty else { return [] }
+        connection.ensureInitialized()
+        var results: [VersionedServerChecksum] = []
+        connection.dbQueue.sync { [weak self] in
+            guard let self else { return }
+            let sql = """
+            SELECT icloud_id, adjustment_version, asset_type, COALESCE(source_checksum, checksum),
+                   original_filename, updated_at
+            FROM server_assets_cache
+            WHERE icloud_id IS NOT NULL AND owner_id = ?;
+            """
+            var statement: OpaquePointer?
+            defer { sqlite3_finalize(statement) }
+            guard sqlite3_prepare_v2(self.connection.db, sql, -1, &statement, nil) == SQLITE_OK else {
+                logError("Failed to prepare iCloud GUID checksum lookup: \(self.connection.lastErrorMessage)", category: .database)
+                return
+            }
+            sqlite3_bind_text(statement, 1, (ownerId as NSString).utf8String, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+            while sqlite3_step(statement) == SQLITE_ROW {
+                guard let iCloudId = sqlite3_column_text(statement, 0),
+                      let guid = ICloudChecksumReuse.cloudGuid(of: String(cString: iCloudId)),
+                      guids.contains(guid),
+                      let row = Self.checksumRow(statement) else { continue }
+                results.append(row)
+            }
+        }
+        return results
+    }
+
+    /// Reads a row selected as icloud_id, adjustment_version, asset_type,
+    /// checksum, original_filename, updated_at (the server's fileCreatedAt).
+    private static func checksumRow(_ statement: OpaquePointer?) -> VersionedServerChecksum? {
+        guard let checksum = sqlite3_column_text(statement, 3) else { return nil }
+        return VersionedServerChecksum(
+            iCloudId: sqlite3_column_text(statement, 0).map { String(cString: $0) },
+            adjustmentVersion: sqlite3_column_text(statement, 1).map { String(cString: $0) },
+            assetType: sqlite3_column_text(statement, 2).map { String(cString: $0) },
+            originalFilename: sqlite3_column_text(statement, 4).map { String(cString: $0) },
+            fileCreatedAt: sqlite3_column_text(statement, 5).map { String(cString: $0) },
+            checksum: String(cString: checksum)
+        )
+    }
+
+    private func serverChecksums(where column: String, in values: [String], ownerId: String) -> [VersionedServerChecksum] {
+        guard !values.isEmpty else { return [] }
         connection.ensureInitialized()
         var results: [VersionedServerChecksum] = []
         let chunkSize = 500
-        for chunkStart in stride(from: 0, to: iCloudIds.count, by: chunkSize) {
-            let chunk = Array(iCloudIds[chunkStart..<min(chunkStart + chunkSize, iCloudIds.count)])
+        for chunkStart in stride(from: 0, to: values.count, by: chunkSize) {
+            let chunk = Array(values[chunkStart..<min(chunkStart + chunkSize, values.count)])
             connection.dbQueue.sync { [weak self] in
                 guard let self else { return }
                 let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+                // updated_at caches the server's fileCreatedAt.
                 let sql = """
-                SELECT icloud_id, adjustment_version, asset_type, COALESCE(source_checksum, checksum)
+                SELECT icloud_id, adjustment_version, asset_type, COALESCE(source_checksum, checksum),
+                       original_filename, updated_at
                 FROM server_assets_cache
-                WHERE icloud_id IN (\(placeholders))
-                  AND adjustment_version IS NOT NULL AND owner_id = ?;
+                WHERE \(column) IN (\(placeholders)) AND owner_id = ?;
                 """
                 var statement: OpaquePointer?
                 defer { sqlite3_finalize(statement) }
@@ -792,20 +753,12 @@ final class ServerAssetRepository {
                     return
                 }
                 let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-                for (index, iCloudId) in chunk.enumerated() {
-                    sqlite3_bind_text(statement, Int32(index + 1), (iCloudId as NSString).utf8String, -1, transient)
+                for (index, value) in chunk.enumerated() {
+                    sqlite3_bind_text(statement, Int32(index + 1), (value as NSString).utf8String, -1, transient)
                 }
                 sqlite3_bind_text(statement, Int32(chunk.count + 1), (ownerId as NSString).utf8String, -1, transient)
                 while sqlite3_step(statement) == SQLITE_ROW {
-                    guard let iCloudId = sqlite3_column_text(statement, 0),
-                          let version = sqlite3_column_text(statement, 1),
-                          let checksum = sqlite3_column_text(statement, 3) else { continue }
-                    results.append(VersionedServerChecksum(
-                        iCloudId: String(cString: iCloudId),
-                        adjustmentVersion: String(cString: version),
-                        assetType: sqlite3_column_text(statement, 2).map { String(cString: $0) },
-                        checksum: String(cString: checksum)
-                    ))
+                    if let row = Self.checksumRow(statement) { results.append(row) }
                 }
             }
         }

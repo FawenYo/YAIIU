@@ -64,47 +64,97 @@ final class HashCacheRepository {
         }
     }
 
+    typealias MultiResourceHashEntry = (
+        localIdentifier: String,
+        primaryHash: String,
+        rawHash: String?,
+        modificationDate: Date?,
+        adjustmentVersion: String?
+    )
+
+    /// One commit for the whole batch: per-row commits cost an fsync each,
+    /// which dominates when reusing server checksums for a large library.
+    /// `verifiedOnServer` records hashes copied from server assets as already
+    /// checked; the caller must hold ServerAssetVerificationGate across the
+    /// cache read that produced them and this write.
+    func saveMultiResourceHashCaches(_ entries: [MultiResourceHashEntry], verifiedOnServer: Bool = false) {
+        guard !entries.isEmpty else { return }
+        let checkedAt = verifiedOnServer ? Date().timeIntervalSince1970 : nil
+        connection.dbQueue.sync {
+            let inTransaction = connection.beginTransaction()
+            for entry in entries {
+                saveHashCacheInternal(
+                    localIdentifier: entry.localIdentifier,
+                    sha1Hash: entry.primaryHash,
+                    rawHash: entry.rawHash,
+                    hasRAW: entry.rawHash != nil,
+                    modificationDate: entry.modificationDate,
+                    adjustmentVersion: entry.adjustmentVersion,
+                    checkedAt: checkedAt,
+                    ownsTransaction: !inTransaction
+                )
+            }
+            if inTransaction && !connection.commitTransaction() {
+                logError(
+                    "Hash cache batch commit failed: count=\(entries.count), error=\(String(cString: sqlite3_errmsg(connection.db)))",
+                    category: .database
+                )
+                connection.rollbackTransaction()
+            }
+        }
+    }
+
     private func saveHashCacheInternal(
         localIdentifier: String,
         sha1Hash: String,
         rawHash: String?,
         hasRAW: Bool,
         modificationDate: Date?,
-        adjustmentVersion: String?
+        adjustmentVersion: String?,
+        checkedAt: TimeInterval? = nil,
+        ownsTransaction: Bool = true
     ) {
         let sql = """
         INSERT OR REPLACE INTO hash_cache
-        (asset_id, sha1_hash, is_on_server, calculated_at, raw_hash, raw_on_server, has_raw, asset_modification_date, asset_adjustment_version)
-        VALUES (?, ?, 0, ?, ?, 0, ?, ?, ?);
+        (asset_id, sha1_hash, is_on_server, calculated_at, raw_hash, raw_on_server, has_raw, asset_modification_date, asset_adjustment_version, checked_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """
 
         // One commit for the hash write and pending cleanup instead of two fsyncs.
-        let inTransaction = adjustmentVersion != nil && connection.beginTransaction()
+        let inTransaction = ownsTransaction && adjustmentVersion != nil && connection.beginTransaction()
         var statement: OpaquePointer?
 
         if sqlite3_prepare_v2(connection.db, sql, -1, &statement, nil) == SQLITE_OK {
             sqlite3_bind_text(statement, 1, (localIdentifier as NSString).utf8String, -1, nil)
             sqlite3_bind_text(statement, 2, (sha1Hash as NSString).utf8String, -1, nil)
-            sqlite3_bind_double(statement, 3, Date().timeIntervalSince1970)
+            sqlite3_bind_int(statement, 3, checkedAt != nil ? 1 : 0)
+            sqlite3_bind_double(statement, 4, Date().timeIntervalSince1970)
 
             if let rawHash = rawHash {
-                sqlite3_bind_text(statement, 4, (rawHash as NSString).utf8String, -1, nil)
+                sqlite3_bind_text(statement, 5, (rawHash as NSString).utf8String, -1, nil)
             } else {
-                sqlite3_bind_null(statement, 4)
+                sqlite3_bind_null(statement, 5)
             }
 
-            sqlite3_bind_int(statement, 5, hasRAW ? 1 : 0)
+            sqlite3_bind_int(statement, 6, checkedAt != nil && hasRAW ? 1 : 0)
+            sqlite3_bind_int(statement, 7, hasRAW ? 1 : 0)
 
             if let modDate = modificationDate {
-                sqlite3_bind_double(statement, 6, modDate.timeIntervalSince1970)
+                sqlite3_bind_double(statement, 8, modDate.timeIntervalSince1970)
             } else {
-                sqlite3_bind_null(statement, 6)
+                sqlite3_bind_null(statement, 8)
             }
 
             if let adjustmentVersion {
-                sqlite3_bind_text(statement, 7, (adjustmentVersion as NSString).utf8String, -1, nil)
+                sqlite3_bind_text(statement, 9, (adjustmentVersion as NSString).utf8String, -1, nil)
             } else {
-                sqlite3_bind_null(statement, 7)
+                sqlite3_bind_null(statement, 9)
+            }
+
+            if let checkedAt {
+                sqlite3_bind_double(statement, 10, checkedAt)
+            } else {
+                sqlite3_bind_null(statement, 10)
             }
 
             let hashSaved = sqlite3_step(statement) == SQLITE_DONE

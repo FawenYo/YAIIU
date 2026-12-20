@@ -45,9 +45,12 @@ struct ServerAssetRecord {
 }
 
 struct VersionedServerChecksum: Equatable {
-    let iCloudId: String
-    let adjustmentVersion: String
+    let iCloudId: String?
+    /// nil when the server asset predates adjustment-version metadata.
+    let adjustmentVersion: String?
     let assetType: String?
+    let originalFilename: String?
+    let fileCreatedAt: String?
     /// Checksum of the bytes read from PhotoKit: source_checksum when the
     /// upload was rewritten, otherwise the server checksum.
     let checksum: String

@@ -126,6 +126,7 @@
 "photoGrid.processing.inventory" = "Fotomediathek wird gelesen %d/%d";
 "photoGrid.processing.baseline" = "Fotoversionen werden geprüft %d/%d";
 "photoGrid.processing.comparing" = "Vergleiche %d/%d";
+"photoGrid.processing.analyzing" = "Hashing %d/%d";
 "photoGrid.processing.checking" = "Wird überprüft";
 "photoGrid.processing.default" = "...";
 "photoGrid.permission.title" = "Zugriff auf Fotobibliothek erforderlich";

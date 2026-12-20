@@ -126,6 +126,7 @@
 "photoGrid.processing.inventory" = "사진 보관함 읽는 중 %d/%d";
 "photoGrid.processing.baseline" = "사진 버전 확인 중 %d/%d";
 "photoGrid.processing.comparing" = "비교 중 %d/%d";
+"photoGrid.processing.analyzing" = "해시 계산 중 %d/%d";
 "photoGrid.processing.checking" = "확인 중";
 "photoGrid.processing.default" = "...";
 "photoGrid.permission.title" = "사진 라이브러리 접근 필요";
