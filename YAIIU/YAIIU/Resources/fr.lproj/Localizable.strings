@@ -126,6 +126,7 @@
 "photoGrid.processing.inventory" = "Lecture de la photothèque %d/%d";
 "photoGrid.processing.baseline" = "Vérification des versions des photos %d/%d";
 "photoGrid.processing.comparing" = "Comparaison %d/%d";
+"photoGrid.processing.analyzing" = "Calcul du hash %d/%d";
 "photoGrid.processing.checking" = "Vérification";
 "photoGrid.processing.default" = "...";
 "photoGrid.permission.title" = "Accès à la bibliothèque de photos requis";

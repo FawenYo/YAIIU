@@ -114,6 +114,16 @@ final class HashPipelinePolicyTests: XCTestCase {
             ),
             .preparingComparison
         )
+        XCTAssertEqual(
+            PhotoGridProcessingStage.resolve(
+                statusMessage: "Analyzing photos (0/16919)...",
+                processed: 0,
+                total: 16_919,
+                isSyncing: false,
+                foregroundWorkPreparing: false
+            ),
+            .analyzing(current: 0, total: 16_919)
+        )
     }
 
     func testProcessingStripRevealsOnlyAfterSustainedProcessing() {
@@ -708,19 +718,42 @@ final class PhotoLibraryFilterTests: XCTestCase {
 }
 
 final class ICloudChecksumReuseTests: XCTestCase {
-    private func candidate(_ version: String, _ type: String?, _ checksum: String) -> VersionedServerChecksum {
-        VersionedServerChecksum(iCloudId: "cloud", adjustmentVersion: version, assetType: type, checksum: checksum)
+    private func candidate(
+        _ version: String?,
+        _ type: String?,
+        _ checksum: String,
+        filename: String? = nil,
+        createdAt: String? = nil,
+        iCloudId: String? = "cloud"
+    ) -> VersionedServerChecksum {
+        VersionedServerChecksum(
+            iCloudId: iCloudId, adjustmentVersion: version, assetType: type,
+            originalFilename: filename, fileCreatedAt: createdAt, checksum: checksum
+        )
+    }
+
+    private func match(
+        _ version: String,
+        isVideo: Bool = false,
+        rawFilename: String? = nil,
+        _ candidates: [VersionedServerChecksum]
+    ) -> ICloudChecksumReuse.Match? {
+        ICloudChecksumReuse.match(
+            adjustmentVersion: version,
+            isVideo: isVideo,
+            candidates: candidates,
+            resourceFilenames: { .init(primary: "IMG_0001.JPG", raw: rawFilename) }
+        )
     }
 
     private func reuse(
         _ version: String,
         isVideo: Bool = false,
-        hasRAW: Bool = false,
         _ candidates: [VersionedServerChecksum]
     ) -> String? {
-        ICloudChecksumReuse.checksum(
-            adjustmentVersion: version, isVideo: isVideo, hasRAWCompanion: hasRAW, candidates: candidates
-        )
+        guard case let .reused(hashes)? = match(version, isVideo: isVideo, candidates) else { return nil }
+        XCTAssertNil(hashes.raw)
+        return hashes.primary
     }
 
     func testReusesChecksumOnlyForExactAdjustmentVersion() {
@@ -737,14 +770,103 @@ final class ICloudChecksumReuseTests: XCTestCase {
         XCTAssertEqual(reuse("adj:none", isVideo: true, [candidate("adj:none", "VIDEO", "movie")]), "movie")
     }
 
-    func testDeclinesRAWPairsAndAmbiguousOrUntypedCandidates() {
-        XCTAssertNil(reuse("adj:none", hasRAW: true, [candidate("adj:none", "IMAGE", "jpeg")]))
+    func testDeclinesAmbiguousUntypedOrUnversionedCandidates() {
         XCTAssertNil(reuse("adj:none", [candidate("adj:none", "IMAGE", "a"), candidate("adj:none", "IMAGE", "b")]))
         XCTAssertNil(reuse("adj:none", [candidate("adj:none", nil, "a")]))
+        XCTAssertNil(reuse("adj:none", [candidate(nil, "IMAGE", "legacy")]))
         // The same bytes uploaded twice are still one answer.
         XCTAssertEqual(
             reuse("adj:none", [candidate("adj:none", "IMAGE", "a"), candidate("adj:none", "IMAGE", "a")]),
             "a"
         )
+    }
+
+    func testRAWPairReusesBothHalvesMatchedByFilename() {
+        let pair = [
+            candidate("adj:none", "IMAGE", "jpeg", filename: "img_0001.jpg"),
+            candidate("adj:none", "IMAGE", "raw", filename: "IMG_0001.CR3"),
+        ]
+        XCTAssertEqual(
+            match("adj:none", rawFilename: "IMG_0001.CR3", pair),
+            .reused(ICloudChecksumReuse.Hashes(primary: "jpeg", raw: "raw"))
+        )
+        XCTAssertNil(match("adj:100", rawFilename: "IMG_0001.CR3", pair))
+    }
+
+    func testRAWWithoutICloudIdIsResolvedFromPrimaryCaptureTime() {
+        let jpegOnly = [candidate("adj:none", "IMAGE", "jpeg", filename: "IMG_0001.JPG", createdAt: "2025-12-17T07:24:37.7")]
+        XCTAssertEqual(
+            match("adj:none", rawFilename: "IMG_0001.CR3", jpegOnly),
+            .needsRAWCompanion(primary: "jpeg", fileCreatedAt: "2025-12-17T07:24:37.7", rawFilename: "IMG_0001.CR3")
+        )
+        // Without the primary's capture time there is nothing to pair by.
+        XCTAssertNil(match("adj:none", rawFilename: "IMG_0001.CR3", [
+            candidate("adj:none", "IMAGE", "jpeg", filename: "IMG_0001.JPG"),
+        ]))
+        XCTAssertNil(match("adj:none", rawFilename: "IMG_0001.CR3", [
+            candidate("adj:none", "IMAGE", "jpeg-a", filename: "IMG_0001.JPG", createdAt: "t"),
+            candidate("adj:none", "IMAGE", "jpeg-b", filename: "IMG_0001.JPG", createdAt: "t"),
+        ]))
+    }
+
+    func testRAWCompanionRequiresSameNameCaptureTimeAndNoOtherICloudId() {
+        func companion(_ candidates: [VersionedServerChecksum]) -> String? {
+            ICloudChecksumReuse.rawCompanion(
+                filename: "IMG_0001.CR3", fileCreatedAt: "t1", iCloudId: "cloud", candidates: candidates
+            )
+        }
+        // Camera counters wrap, so the same name recurs at other capture times.
+        XCTAssertEqual(companion([
+            candidate(nil, "IMAGE", "raw", filename: "img_0001.cr3", createdAt: "t1", iCloudId: nil),
+            candidate(nil, "IMAGE", "older", filename: "IMG_0001.CR3", createdAt: "t0", iCloudId: nil),
+        ]), "raw")
+        XCTAssertEqual(companion([candidate("adj:none", "IMAGE", "raw", filename: "IMG_0001.CR3", createdAt: "t1")]), "raw")
+        XCTAssertNil(companion([
+            candidate("adj:none", "IMAGE", "other", filename: "IMG_0001.CR3", createdAt: "t1", iCloudId: "other-cloud"),
+        ]))
+        XCTAssertNil(companion([
+            candidate(nil, "IMAGE", "raw-a", filename: "IMG_0001.CR3", createdAt: "t1", iCloudId: nil),
+            candidate(nil, "IMAGE", "raw-b", filename: "IMG_0001.CR3", createdAt: "t1", iCloudId: nil),
+        ]))
+        XCTAssertNil(companion([candidate(nil, "VIDEO", "raw", filename: "IMG_0001.CR3", createdAt: "t1", iCloudId: nil)]))
+    }
+
+    func testCloudGuidIgnoresLibraryLocalPrefix() {
+        let restored = "637D3124-B0D5-4BB3-83BD-E664ABAF8C11:001:ASwb5WZ75llGk/5jCiEm4EevPBE8"
+        let uploaded = "551B8ACB-C803-4496-9E61-D094CC5620F5:001:ASwb5WZ75llGk/5jCiEm4EevPBE8"
+        XCTAssertEqual(ICloudChecksumReuse.cloudGuid(of: restored), "ASwb5WZ75llGk/5jCiEm4EevPBE8")
+        XCTAssertEqual(ICloudChecksumReuse.cloudGuid(of: restored), ICloudChecksumReuse.cloudGuid(of: uploaded))
+        XCTAssertNil(ICloudChecksumReuse.cloudGuid(of: "637D3124-B0D5-4BB3-83BD-E664ABAF8C11:001:"))
+        XCTAssertEqual(
+            ICloudChecksumReuse.rawCompanion(
+                filename: "IMG_0001.CR3", fileCreatedAt: "t1", iCloudId: restored,
+                candidates: [candidate("adj:none", "IMAGE", "raw", filename: "IMG_0001.CR3", createdAt: "t1", iCloudId: uploaded)]
+            ),
+            "raw"
+        )
+    }
+
+    func testRAWPairDeclinesWhenAHalfIsAmbiguous() {
+        XCTAssertNil(match("adj:none", rawFilename: "IMG_0001.CR3", [
+            candidate("adj:none", "IMAGE", "jpeg", filename: "IMG_0001.JPG"),
+            candidate("adj:none", "IMAGE", "raw-a", filename: "IMG_0001.CR3"),
+            candidate("adj:none", "IMAGE", "raw-b", filename: "IMG_0001.CR3"),
+        ]))
+        XCTAssertNil(match("adj:none", rawFilename: "IMG_0001.CR3", [
+            candidate("adj:none", "IMAGE", "jpeg", filename: "IMG_0001.JPG"),
+            candidate("adj:none", "IMAGE", "raw", filename: nil),
+        ]))
+    }
+
+    func testSkipsResourceListingWithoutVersionMatch() {
+        var listed = false
+        let result = ICloudChecksumReuse.match(
+            adjustmentVersion: "adj:200",
+            isVideo: false,
+            candidates: [candidate("adj:100", "IMAGE", "a")],
+            resourceFilenames: { listed = true; return .init(primary: "IMG_0001.JPG", raw: nil) }
+        )
+        XCTAssertNil(result)
+        XCTAssertFalse(listed)
     }
 }

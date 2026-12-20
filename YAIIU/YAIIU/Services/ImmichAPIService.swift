@@ -956,7 +956,9 @@ class ImmichAPIService: NSObject {
         }
     }
 
-    static let syncBatchSize = 1_000
+    /// Rows per SQLite commit. Larger commits write each dirty index page
+    /// once instead of once per batch; 5k events stay a few MB in memory.
+    static let syncBatchSize = 5_000
 
     static func parseAssetMetadataStream(_ data: Data) -> AssetMetadataStreamResult {
         var parser = AssetMetadataStreamParser()
@@ -1292,7 +1294,8 @@ class ImmichAPIService: NSObject {
             
             guard httpResponse.statusCode == 200 else {
                 let errorMessage = String(data: data, encoding: .utf8) ?? "Unknown error"
-                logError("Bulk metadata update failed: HTTP \(httpResponse.statusCode) - \(errorMessage)", category: .api)
+                // Callers own the outcome: a rejected batch is split and retried.
+                logDebug("Bulk metadata update rejected: HTTP \(httpResponse.statusCode) - \(errorMessage)", category: .api)
                 throw ImmichAPIError.serverError(statusCode: httpResponse.statusCode, message: errorMessage)
             }
             
@@ -1300,7 +1303,7 @@ class ImmichAPIService: NSObject {
         } catch let error as ImmichAPIError {
             throw error
         } catch {
-            logError("Bulk metadata update failed: \(error.localizedDescription)", category: .api)
+            logDebug("Bulk metadata update failed: \(error.localizedDescription)", category: .api)
             throw error
         }
     }

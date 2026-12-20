@@ -434,12 +434,13 @@ final class ServerAssetRepositoryTests: XCTestCase {
         ]))
 
         XCTAssertEqual(
-            repository.versionedChecksums(forICloudIds: ["cloud-1"], ownerId: "owner-1"),
-            [VersionedServerChecksum(iCloudId: "cloud-1", adjustmentVersion: "adj:100", assetType: nil, checksum: "c")]
+            repository.serverChecksums(forICloudIds: ["cloud-1"], ownerId: "owner-1"),
+            [VersionedServerChecksum(iCloudId: "cloud-1", adjustmentVersion: "adj:100", assetType: nil,
+                                     originalFilename: nil, fileCreatedAt: nil, checksum: "c")]
         )
     }
 
-    func testVersionedChecksumsRequireVersionAndOwnerAndPreferSourceChecksum() {
+    func testServerChecksumsRequireOwnerAndPreferSourceChecksum() {
         XCTAssertTrue(repository.saveServerAssets([
             ServerAssetRecord(immichId: "rewritten", checksum: "server", sourceChecksum: "source",
                               assetType: "IMAGE", iCloudId: "cloud-1", ownerId: "owner-1"),
@@ -451,8 +452,45 @@ final class ServerAssetRepositoryTests: XCTestCase {
         XCTAssertTrue(repository.updateAdjustmentVersions(["rewritten": "adj:none", "partner": "adj:none"]))
 
         XCTAssertEqual(
-            repository.versionedChecksums(forICloudIds: ["cloud-1"], ownerId: "owner-1"),
-            [VersionedServerChecksum(iCloudId: "cloud-1", adjustmentVersion: "adj:none", assetType: "IMAGE", checksum: "source")]
+            repository.serverChecksums(forICloudIds: ["cloud-1"], ownerId: "owner-1").sorted { $0.checksum < $1.checksum },
+            [
+                VersionedServerChecksum(iCloudId: "cloud-1", adjustmentVersion: nil, assetType: "IMAGE",
+                                        originalFilename: nil, fileCreatedAt: nil, checksum: "legacy"),
+                VersionedServerChecksum(iCloudId: "cloud-1", adjustmentVersion: "adj:none", assetType: "IMAGE",
+                                        originalFilename: nil, fileCreatedAt: nil, checksum: "source"),
+            ]
+        )
+    }
+
+    func testServerChecksumsByICloudGuidMatchAnyLibraryPrefix() {
+        XCTAssertTrue(repository.saveServerAssets([
+            ServerAssetRecord(immichId: "same", checksum: "same-sum", assetType: "IMAGE",
+                              iCloudId: "OLD-LIBRARY:001:GUID-1", ownerId: "owner-1"),
+            ServerAssetRecord(immichId: "other", checksum: "other-sum", assetType: "IMAGE",
+                              iCloudId: "OLD-LIBRARY:001:GUID-2", ownerId: "owner-1"),
+            ServerAssetRecord(immichId: "partner", checksum: "partner-sum", assetType: "IMAGE",
+                              iCloudId: "OLD-LIBRARY:001:GUID-1", ownerId: "owner-2"),
+        ]))
+
+        XCTAssertEqual(
+            repository.serverChecksums(forICloudGuids: ["GUID-1"], ownerId: "owner-1").map(\.checksum),
+            ["same-sum"]
+        )
+    }
+
+    func testServerChecksumsByFilenameIgnoreCaseAndCarryCaptureTime() {
+        XCTAssertTrue(repository.saveServerAssets([
+            ServerAssetRecord(immichId: "raw", checksum: "raw-sum", originalFilename: "IMG_0001.CR3",
+                              assetType: "IMAGE", updatedAt: "2025-12-17T07:24:37.7", ownerId: "owner-1"),
+            ServerAssetRecord(immichId: "partner", checksum: "partner-sum", originalFilename: "IMG_0001.CR3",
+                              assetType: "IMAGE", updatedAt: "2025-12-17T07:24:37.7", ownerId: "owner-2"),
+        ]))
+
+        XCTAssertEqual(
+            repository.serverChecksums(forFilenames: ["img_0001.cr3"], ownerId: "owner-1"),
+            [VersionedServerChecksum(iCloudId: nil, adjustmentVersion: nil, assetType: "IMAGE",
+                                     originalFilename: "IMG_0001.CR3", fileCreatedAt: "2025-12-17T07:24:37.7",
+                                     checksum: "raw-sum")]
         )
     }
 
@@ -934,6 +972,41 @@ final class ServerAssetRepositoryTests: XCTestCase {
         XCTAssertTrue(repository.deleteServerAssets(["asset-1"]))
         XCTAssertFalse(uploadRepository.isAnyResourceUploaded(localIdentifier: "deleted-local"))
         XCTAssertTrue(uploadRepository.isAnyResourceUploaded(localIdentifier: "other-local"))
+    }
+
+    func testVerifiedReusedHashesSkipServerCheckAndMarkBothResourcesOnServer() async {
+        hashRepository.saveMultiResourceHashCaches([
+            ("reused-pair", "primary-1", "raw-1", nil, "adj:none"),
+            ("reused-single", "primary-2", nil, nil, "adj:none"),
+        ], verifiedOnServer: true)
+        hashRepository.saveMultiResourceHashCaches([
+            ("guid-match", "primary-3", "raw-3", nil, "adj:none"),
+        ])
+
+        let unchecked = await uncheckedHashIds()
+        XCTAssertEqual(unchecked, ["guid-match"])
+
+        let flags = connection.dbQueue.sync { () -> [String: [Int32]] in
+            var statement: OpaquePointer?
+            sqlite3_prepare_v2(
+                connection.db,
+                "SELECT asset_id, is_on_server, raw_on_server, has_raw FROM hash_cache;",
+                -1, &statement, nil
+            )
+            defer { sqlite3_finalize(statement) }
+            var result: [String: [Int32]] = [:]
+            while sqlite3_step(statement) == SQLITE_ROW {
+                result[String(cString: sqlite3_column_text(statement, 0))] = [
+                    sqlite3_column_int(statement, 1),
+                    sqlite3_column_int(statement, 2),
+                    sqlite3_column_int(statement, 3),
+                ]
+            }
+            return result
+        }
+        XCTAssertEqual(flags["reused-pair"], [1, 1, 1])
+        XCTAssertEqual(flags["reused-single"], [1, 0, 0])
+        XCTAssertEqual(flags["guid-match"], [0, 0, 1])
     }
 
     private func uncheckedHashIds() async -> [String] {

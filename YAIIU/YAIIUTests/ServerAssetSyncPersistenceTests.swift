@@ -41,7 +41,7 @@ final class ServerAssetSyncPersistenceTests: XCTestCase {
         guard case .success = result else { return XCTFail("Expected successful delta") }
         XCTAssertFalse(store.invalidatedFullReset ?? true)
         XCTAssertTrue(store.invalidatedChecksums.isEmpty)
-        XCTAssertTrue(operations.values.contains("update-icloud-ids"))
+        XCTAssertTrue(operations.values.contains("apply-metadata"))
     }
 
     func testChangedSourceChecksumInvalidatesOldAndNewValues() async {
@@ -80,9 +80,7 @@ final class ServerAssetSyncPersistenceTests: XCTestCase {
             "clear-cache",
             "save-assets",
             "delete-assets",
-            "update-icloud-ids",
-            "clear-icloud-ids",
-            "update-source-checksums",
+            "apply-metadata",
             "save-sync-metadata",
             "send-acks",
             "backfill-immich-ids",
@@ -174,7 +172,7 @@ final class ServerAssetSyncPersistenceTests: XCTestCase {
         XCTAssertEqual(store.updatedSourceChecksums, ["asset-1": "original-checksum"])
         XCTAssertLessThan(
             try XCTUnwrap(operations.values.firstIndex(of: "save-assets")),
-            try XCTUnwrap(operations.values.firstIndex(of: "update-source-checksums"))
+            try XCTUnwrap(operations.values.firstIndex(of: "apply-metadata"))
         )
     }
     func testDeltaSyncPreservesExistingSourceChecksumWithoutMetadataEvent() async throws {
@@ -672,24 +670,12 @@ private final class StoreStub: ServerAssetSyncStore, @unchecked Sendable {
         return true
     }
 
-    func updateICloudIds(_ iCloudIdsByImmichId: [String: String]) -> Bool {
-        operations.append("update-icloud-ids")
-        return true
-    }
-
-    func clearICloudIds(for immichIds: Set<String>) -> Bool {
-        operations.append("clear-icloud-ids")
-        return true
-    }
-
     private(set) var updatedSourceChecksums: [String: String] = [:]
-    func updateSourceChecksums(_ sourceChecksumsByImmichId: [String: String]) -> Bool {
-        updatedSourceChecksums = sourceChecksumsByImmichId
-        operations.append("update-source-checksums")
+    func applyMetadataChanges(_ changes: AssetMetadataChanges) -> Bool {
+        updatedSourceChecksums = changes.sourceChecksumUpserts
+        operations.append("apply-metadata")
         return true
     }
-
-    func updateAdjustmentVersions(_ adjustmentVersionsByImmichId: [String: String]) -> Bool { true }
 
     func saveSyncMetadata(
         lastSyncTime: Date,
@@ -735,14 +721,7 @@ private final class RepositoryStore: ServerAssetSyncStore, @unchecked Sendable {
         assets.deleteServerAssets(immichIds, retainingMetadata: retainingMetadata)
     }
     func pendingSourceChecksums(for immichIds: [String]) -> [String] { assets.pendingSourceChecksums(for: immichIds) }
-    func updateICloudIds(_ iCloudIdsByImmichId: [String: String]) -> Bool { assets.updateICloudIds(iCloudIdsByImmichId) }
-    func clearICloudIds(for immichIds: Set<String>) -> Bool { assets.clearICloudIds(for: immichIds) }
-    func updateSourceChecksums(_ sourceChecksumsByImmichId: [String: String]) -> Bool {
-        assets.updateSourceChecksums(sourceChecksumsByImmichId)
-    }
-    func updateAdjustmentVersions(_ adjustmentVersionsByImmichId: [String: String]) -> Bool {
-        assets.updateAdjustmentVersions(adjustmentVersionsByImmichId)
-    }
+    func applyMetadataChanges(_ changes: AssetMetadataChanges) -> Bool { assets.applyMetadataChanges(changes) }
     func saveSyncMetadata(lastSyncTime: Date, syncType: String, userId: String, serverURL: String, totalAssets: Int, lastAck: String?) -> Bool {
         assets.saveSyncMetadata(
             lastSyncTime: lastSyncTime, syncType: syncType, userId: userId,

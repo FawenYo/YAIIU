@@ -127,6 +127,7 @@
 "photoGrid.processing.inventory" = "正在讀取照片庫 %d/%d";
 "photoGrid.processing.baseline" = "正在比對照片版本 %d/%d";
 "photoGrid.processing.comparing" = "比對 %d/%d";
+"photoGrid.processing.analyzing" = "計算雜湊 %d/%d";
 "photoGrid.processing.checking" = "比對中";
 "photoGrid.processing.default" = "...";
 "photoGrid.permission.title" = "需要存取您的照片庫";

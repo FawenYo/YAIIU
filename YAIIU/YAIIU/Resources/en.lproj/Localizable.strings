@@ -127,6 +127,7 @@
 "photoGrid.processing.inventory" = "Reading photo library %d/%d";
 "photoGrid.processing.baseline" = "Checking photo versions %d/%d";
 "photoGrid.processing.comparing" = "Comparing %d/%d";
+"photoGrid.processing.analyzing" = "Hashing %d/%d";
 "photoGrid.processing.checking" = "Checking";
 "photoGrid.processing.default" = "...";
 "photoGrid.permission.title" = "Photo Library Access Required";

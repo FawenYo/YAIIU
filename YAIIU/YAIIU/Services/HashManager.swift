@@ -686,7 +686,7 @@ class HashManager: ObservableObject {
     /// so a server checksum is reused only when the server asset also records
     /// the exact adjustment version it was uploaded from (see
     /// `ICloudChecksumReuse`). Everything else is hashed. The reused hash is
-    /// saved unverified; the regular server check then marks it.
+    /// saved as already verified; the regular server check covers the rest.
     private func tryICloudIdMatching(identifiers: [String], runID: UUID, completion: @escaping ([String]) -> Void) {
         guard isCurrentRun(runID), !shouldStop else { return }
         guard #available(iOS 16, *), let ownerId = DatabaseManager.shared.getSyncMetadata()?.userId else {
@@ -694,37 +694,53 @@ class HashManager: ObservableObject {
             return
         }
 
-        statusMessage = "Checking iCloud ID matches..."
+        let total = identifiers.count
+        processedAssetsCount = 0
+        totalAssetsToProcess = total
+        statusMessage = "Checking iCloud ID matches (0/\(total))..."
         let batchSize = iCloudIdBatchSize
         matchingTask?.cancel()
         matchingTask = Task { [weak self] in
             let startedAt = Date()
-            var remaining: [String] = []
-            var matched = 0
-            for start in stride(from: 0, to: identifiers.count, by: batchSize) {
+            var matched: Set<String> = []
+            var unresolved: [String] = []
+            var stats = ICloudMatchStats()
+            for start in stride(from: 0, to: total, by: batchSize) {
                 guard let self else { return }
                 guard !Task.isCancelled, self.isCurrentRun(runID), !self.shouldStop else {
                     await MainActor.run { self.finishProcessing(runID: runID) }
                     return
                 }
-                let batch = Array(identifiers[start..<min(start + batchSize, identifiers.count)])
-                let reused = Self.reusableChecksums(for: batch, ownerId: ownerId)
-                for identifier in batch {
-                    guard let reuse = reused[identifier] else {
-                        remaining.append(identifier)
-                        continue
-                    }
-                    DatabaseManager.shared.saveMultiResourceHashCache(
-                        localIdentifier: identifier,
-                        primaryHash: reuse.checksum,
-                        rawHash: nil,
-                        hasRAW: false,
-                        modificationDate: reuse.modificationDate,
-                        adjustmentVersion: reuse.adjustmentVersion
-                    )
-                    matched += 1
+                let batch = Array(identifiers[start..<min(start + batchSize, total)])
+                // An exact iCloud ID match copies hashes from server assets that
+                // already carry this ID and version, so the later server check
+                // would find nothing to verify or publish. Read and write under
+                // the gate so a concurrent delta cannot outdate the copy.
+                await ServerAssetVerificationGate.shared.acquire()
+                let reused = Self.reusableChecksums(for: batch, ownerId: ownerId, stats: &stats, unresolved: &unresolved)
+                matched.formUnion(Self.saveReusedChecksums(reused, verifiedOnServer: true))
+                await ServerAssetVerificationGate.shared.release()
+                let checked = start + batch.count
+                await MainActor.run {
+                    guard self.isCurrentRun(runID) else { return }
+                    self.processedAssetsCount = checked
+                    self.statusMessage = "Checking iCloud ID matches (\(checked)/\(total))..."
                 }
             }
+            // Exact IDs miss assets whose library-local prefix changed; retry
+            // those by the iCloud GUID alone, in one pass because the GUID
+            // lookup scans the whole server cache.
+            guard !Task.isCancelled, let self, self.isCurrentRun(runID), !self.shouldStop else {
+                await MainActor.run { self?.finishProcessing(runID: runID) }
+                return
+            }
+            if !unresolved.isEmpty {
+                // GUID matches stay unchecked: the server check publishes the
+                // current iCloud ID so the next reinstall matches exactly.
+                let reused = Self.reusableChecksumsByCloudGuid(for: unresolved, ownerId: ownerId, stats: &stats)
+                matched.formUnion(Self.saveReusedChecksums(reused, verifiedOnServer: false))
+            }
+            let remaining = identifiers.filter { !matched.contains($0) }
 
             await MainActor.run { [weak self] in
                 guard let self else { return }
@@ -732,9 +748,12 @@ class HashManager: ObservableObject {
                     self.finishProcessing(runID: runID)
                     return
                 }
-                self.iCloudIdMatchCount = matched
+                self.iCloudIdMatchCount = matched.count
                 logInfo(
-                    "iCloud ID matching finished: reused=\(matched), remaining=\(remaining.count), "
+                    "iCloud ID matching finished: reused=\(matched.count), remaining=\(remaining.count), "
+                        + "noICloudId=\(stats.noICloudId), notOnServer=\(stats.notOnServer), "
+                        + "unversionedOnServer=\(stats.unversionedOnServer), versionMismatch=\(stats.versionMismatch), "
+                        + "resourceMismatch=\(stats.resourceMismatch), rawCompanionMissing=\(stats.rawCompanionMissing), "
                         + "elapsed=\(String(format: "%.2f", Date().timeIntervalSince(startedAt)))s",
                     category: .hash
                 )
@@ -744,48 +763,201 @@ class HashManager: ObservableObject {
     }
 
     private struct ReusedChecksum {
-        let checksum: String
+        let hashes: ICloudChecksumReuse.Hashes
         let adjustmentVersion: String
         let modificationDate: Date?
     }
 
-    /// Cheap filters first: one batched iCloud ID mapping and one indexed
-    /// SQLite lookup. Only assets with a versioned server candidate pay for a
-    /// PhotoKit resource listing; no resource bytes are read.
+    /// Why assets were not reused, so a large rehash can be explained.
+    private struct ICloudMatchStats {
+        var noICloudId = 0
+        var notOnServer = 0
+        var unversionedOnServer = 0
+        var versionMismatch = 0
+        /// A server candidate exists at this version, but the local resources
+        /// (a JPEG+RAW pair's filenames, or none at all) do not pin one answer.
+        var resourceMismatch = 0
+        /// The primary is on the server but no RAW matches its capture time.
+        var rawCompanionMissing = 0
+    }
+
+    private struct PendingRAWCompanion {
+        let localIdentifier: String
+        let iCloudId: String
+        let primary: String
+        let fileCreatedAt: String
+        let rawFilename: String
+        let adjustmentVersion: String
+        let modificationDate: Date?
+    }
+
+    private static func saveReusedChecksums(
+        _ reused: [String: ReusedChecksum],
+        verifiedOnServer: Bool
+    ) -> Dictionary<String, ReusedChecksum>.Keys {
+        DatabaseManager.shared.saveMultiResourceHashCaches(reused.map { identifier, reuse in
+            (identifier, reuse.hashes.primary, reuse.hashes.raw, reuse.modificationDate, reuse.adjustmentVersion)
+        }, verifiedOnServer: verifiedOnServer)
+        return reused.keys
+    }
+
     @available(iOS 16, *)
-    private static func reusableChecksums(for identifiers: [String], ownerId: String) -> [String: ReusedChecksum] {
+    private static func cloudIds(for identifiers: [String]) -> [String: String] {
         var cloudIdByLocalId: [String: String] = [:]
         for (localId, mapping) in PHPhotoLibrary.shared().cloudIdentifierMappings(forLocalIdentifiers: identifiers) {
             guard let cloudId = try? mapping.get().stringValue, !cloudId.hasSuffix(":") else { continue }
             cloudIdByLocalId[localId] = cloudId
         }
+        return cloudIdByLocalId
+    }
+
+    /// Cheap filters first: one batched iCloud ID mapping, one indexed SQLite
+    /// lookup, and the adjustment version. Only a version match pays for the
+    /// PhotoKit resource listing (the dominant cost); no bytes are read.
+    /// Assets whose exact iCloud ID is not on the server go to `unresolved`.
+    @available(iOS 16, *)
+    private static func reusableChecksums(
+        for identifiers: [String],
+        ownerId: String,
+        stats: inout ICloudMatchStats,
+        unresolved: inout [String]
+    ) -> [String: ReusedChecksum] {
+        let cloudIdByLocalId = cloudIds(for: identifiers)
+        stats.noICloudId += identifiers.count - cloudIdByLocalId.count
         guard !cloudIdByLocalId.isEmpty else { return [:] }
 
         let candidates = Dictionary(
-            grouping: DatabaseManager.shared.versionedChecksums(
+            grouping: DatabaseManager.shared.serverChecksums(
                 forICloudIds: Array(Set(cloudIdByLocalId.values)), ownerId: ownerId
             ),
             by: \.iCloudId
         )
-        let candidateIds = cloudIdByLocalId.compactMap { candidates[$0.value] == nil ? nil : $0.key }
+        var found: [String: [VersionedServerChecksum]] = [:]
+        for (localId, cloudId) in cloudIdByLocalId {
+            if let assetCandidates = candidates[cloudId] {
+                found[localId] = assetCandidates
+            } else {
+                unresolved.append(localId)
+            }
+        }
+        return reusableChecksums(found: found, cloudIdByLocalId: cloudIdByLocalId, ownerId: ownerId, stats: &stats)
+    }
+
+    @available(iOS 16, *)
+    private static func reusableChecksumsByCloudGuid(
+        for identifiers: [String],
+        ownerId: String,
+        stats: inout ICloudMatchStats
+    ) -> [String: ReusedChecksum] {
+        let cloudIdByLocalId = cloudIds(for: identifiers)
+        let guidByLocalId = cloudIdByLocalId.compactMapValues(ICloudChecksumReuse.cloudGuid(of:))
+        let candidates = Dictionary(
+            grouping: DatabaseManager.shared.serverChecksums(
+                forICloudGuids: Set(guidByLocalId.values), ownerId: ownerId
+            ),
+            by: { $0.iCloudId.flatMap(ICloudChecksumReuse.cloudGuid(of:)) }
+        )
+        var found: [String: [VersionedServerChecksum]] = [:]
+        for localId in identifiers {
+            if let guid = guidByLocalId[localId], let assetCandidates = candidates[guid] {
+                found[localId] = assetCandidates
+            } else {
+                stats.notOnServer += 1
+            }
+        }
+        return reusableChecksums(found: found, cloudIdByLocalId: cloudIdByLocalId, ownerId: ownerId, stats: &stats)
+    }
+
+    /// `found` maps each local asset to the server assets sharing its iCloud asset.
+    @available(iOS 16, *)
+    private static func reusableChecksums(
+        found: [String: [VersionedServerChecksum]],
+        cloudIdByLocalId: [String: String],
+        ownerId: String,
+        stats: inout ICloudMatchStats
+    ) -> [String: ReusedChecksum] {
+        var candidateIds: [String] = []
+        for (localId, assetCandidates) in found {
+            if assetCandidates.allSatisfy({ $0.adjustmentVersion == nil }) {
+                stats.unversionedOnServer += 1
+            } else {
+                candidateIds.append(localId)
+            }
+        }
         guard !candidateIds.isEmpty else { return [:] }
 
         var result: [String: ReusedChecksum] = [:]
+        var pendingRAW: [PendingRAWCompanion] = []
+        var versionMismatch = 0
+        var resourceMismatch = 0
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: candidateIds, options: .includingAllBurstAssets())
         assets.enumerateObjects { asset, _, _ in
             guard let cloudId = cloudIdByLocalId[asset.localIdentifier],
-                  let assetCandidates = candidates[cloudId],
-                  let resources = AssetResourceSelector.select(for: asset),
-                  let checksum = ICloudChecksumReuse.checksum(
-                      adjustmentVersion: resources.plan.adjustmentVersion,
-                      isVideo: asset.mediaType == .video,
-                      hasRAWCompanion: resources.rawResource != nil,
-                      candidates: assetCandidates
-                  ) else { return }
-            result[asset.localIdentifier] = ReusedChecksum(
-                checksum: checksum,
-                adjustmentVersion: resources.plan.adjustmentVersion,
-                modificationDate: resources.plan.modificationDate
+                  let assetCandidates = found[asset.localIdentifier] else { return }
+            let adjustmentVersion = PhotoAssetAdjustmentVersion.make(for: asset)
+            var listedResources = false
+            let match = ICloudChecksumReuse.match(
+                adjustmentVersion: adjustmentVersion,
+                isVideo: asset.mediaType == .video,
+                candidates: assetCandidates,
+                resourceFilenames: {
+                    listedResources = true
+                    // Uploads name an edit's FullSizeRender after the original
+                    // file, so the server knows it by that name.
+                    let resources = PHAssetResource.assetResources(for: asset)
+                    return AssetResourceSelector.select(for: asset, resources: resources).map {
+                        ICloudChecksumReuse.ResourceFilenames(
+                            primary: $0.primaryResource.resolvedFilename(among: resources),
+                            raw: $0.rawResource?.resolvedFilename(among: resources)
+                        )
+                    }
+                }
+            )
+            switch match {
+            case nil:
+                if listedResources { resourceMismatch += 1 } else { versionMismatch += 1 }
+            case let .reused(hashes)?:
+                result[asset.localIdentifier] = ReusedChecksum(
+                    hashes: hashes,
+                    adjustmentVersion: adjustmentVersion,
+                    modificationDate: asset.modificationDate
+                )
+            case let .needsRAWCompanion(primary, fileCreatedAt, rawFilename)?:
+                pendingRAW.append(PendingRAWCompanion(
+                    localIdentifier: asset.localIdentifier,
+                    iCloudId: cloudId,
+                    primary: primary,
+                    fileCreatedAt: fileCreatedAt,
+                    rawFilename: rawFilename,
+                    adjustmentVersion: adjustmentVersion,
+                    modificationDate: asset.modificationDate
+                ))
+            }
+        }
+        stats.versionMismatch += versionMismatch
+        stats.resourceMismatch += resourceMismatch
+
+        guard !pendingRAW.isEmpty else { return result }
+        let rawCandidates = Dictionary(
+            grouping: DatabaseManager.shared.serverChecksums(
+                forFilenames: Array(Set(pendingRAW.map(\.rawFilename))), ownerId: ownerId
+            ),
+            by: { $0.originalFilename?.lowercased() }
+        )
+        for pending in pendingRAW {
+            guard let raw = ICloudChecksumReuse.rawCompanion(
+                filename: pending.rawFilename,
+                fileCreatedAt: pending.fileCreatedAt,
+                iCloudId: pending.iCloudId,
+                candidates: rawCandidates[pending.rawFilename.lowercased()] ?? []
+            ) else {
+                stats.rawCompanionMissing += 1
+                continue
+            }
+            result[pending.localIdentifier] = ReusedChecksum(
+                hashes: ICloudChecksumReuse.Hashes(primary: pending.primary, raw: raw),
+                adjustmentVersion: pending.adjustmentVersion,
+                modificationDate: pending.modificationDate
             )
         }
         return result

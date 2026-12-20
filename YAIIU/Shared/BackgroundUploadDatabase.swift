@@ -10,12 +10,6 @@ private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.sel
 // Sharing the signal lets imported Immich checksums keep a comparable version.
 enum PhotoAssetAdjustmentVersion {
     private static let adjustmentTimestampKey = "adjustmentTimestamp"
-    private static let isoFormatter: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter
-    }()
-
     static func make(for asset: PHAsset) -> String {
         // Private PhotoKit property. If a future iOS removes it, fall back to
         // modificationDate: more rehashing, but never a missed edit or a
@@ -68,14 +62,89 @@ enum PhotoAssetAdjustmentVersion {
     /// Returns nil when the value cannot be interpreted, leaving the row unversioned.
     static func make(immichAdjustmentTime text: String?) -> String? {
         guard let text else { return make(adjustmentTimestamp: nil) }
-        let wholeSeconds = text.replacingOccurrences(
-            of: #"\.\d+"#, with: "", options: .regularExpression
-        )
-        // Dart writes a local DateTime without an offset; read it as device
-        // time. A wrong zone only yields a version that never matches.
-        guard let date = isoFormatter.date(from: wholeSeconds)
-            ?? localISOFormatter.date(from: wholeSeconds) else { return nil }
-        return make(adjustmentTimestamp: date)
+        // A full sync parses one value per asset; ISO8601DateFormatter clones
+        // an ICU formatter per call, which costs seconds on device.
+        switch parseISO8601WholeSeconds(text) {
+        case .utc(let seconds):
+            return "adj:\(seconds)"
+        case .local(let wholeSeconds):
+            // Dart writes a local DateTime without an offset; read it as device
+            // time. A wrong zone only yields a version that never matches.
+            return localISOFormatter.date(from: wholeSeconds).map { make(adjustmentTimestamp: $0) }
+        case nil:
+            return nil
+        }
+    }
+
+    enum ParsedISO8601: Equatable {
+        case utc(Int64)
+        /// No zone designator: `yyyy-MM-ddTHH:mm:ss` with any fraction removed.
+        case local(String)
+    }
+
+    /// `yyyy-MM-ddTHH:mm:ss`, an optional fraction (truncated, like Immich's
+    /// whole seconds), then `Z`, `±HH:MM`, `±HHMM`, or nothing.
+    static func parseISO8601WholeSeconds(_ text: String) -> ParsedISO8601? {
+        let bytes = Array(text.utf8)
+        func number(_ range: Range<Int>) -> Int? {
+            guard range.upperBound <= bytes.count else { return nil }
+            var value = 0
+            for byte in bytes[range] {
+                guard byte >= 48, byte <= 57 else { return nil }
+                value = value * 10 + Int(byte - 48)
+            }
+            return value
+        }
+        guard bytes.count >= 19, bytes[4] == 45, bytes[7] == 45, bytes[10] == 84,
+              bytes[13] == 58, bytes[16] == 58,
+              let year = number(0..<4), let month = number(5..<7), let day = number(8..<10),
+              let hour = number(11..<13), let minute = number(14..<16), let second = number(17..<19),
+              (1...12).contains(month), (1...31).contains(day),
+              hour < 24, minute < 60, second < 61
+        else { return nil }
+
+        var index = 19
+        if index < bytes.count, bytes[index] == 46 {
+            index += 1
+            let fractionStart = index
+            while index < bytes.count, bytes[index] >= 48, bytes[index] <= 57 { index += 1 }
+            guard index > fractionStart else { return nil }
+        }
+
+        let offsetSeconds: Int
+        if index == bytes.count {
+            return .local(String(decoding: bytes[0..<19], as: UTF8.self))
+        } else if bytes[index] == 90, index + 1 == bytes.count {
+            offsetSeconds = 0
+        } else if bytes[index] == 43 || bytes[index] == 45 {
+            let sign = bytes[index] == 45 ? -1 : 1
+            let rest = bytes.count - index - 1
+            let offsetHour: Int?
+            let offsetMinute: Int?
+            if rest == 5, bytes[index + 3] == 58 {
+                offsetHour = number(index + 1..<index + 3)
+                offsetMinute = number(index + 4..<index + 6)
+            } else if rest == 4 {
+                offsetHour = number(index + 1..<index + 3)
+                offsetMinute = number(index + 3..<index + 5)
+            } else {
+                return nil
+            }
+            guard let offsetHour, let offsetMinute, offsetHour < 24, offsetMinute < 60 else { return nil }
+            offsetSeconds = sign * (offsetHour * 3600 + offsetMinute * 60)
+        } else {
+            return nil
+        }
+
+        // Days from 1970-01-01 in the proleptic Gregorian calendar.
+        let shiftedYear = month <= 2 ? year - 1 : year
+        let era = (shiftedYear >= 0 ? shiftedYear : shiftedYear - 399) / 400
+        let yearOfEra = shiftedYear - era * 400
+        let dayOfYear = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1
+        let dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear
+        let days = era * 146_097 + dayOfEra - 719_468
+        let seconds = days * 86_400 + hour * 3600 + minute * 60 + second - offsetSeconds
+        return .utc(Int64(seconds))
     }
 
     private static let localISOFormatter: DateFormatter = {
