@@ -361,7 +361,7 @@ final class PhotoChangeCursorLockstepTests: XCTestCase {
 
     private func state(_ id: String, hidden: Bool = false) -> PhotoAssetChangeState {
         PhotoAssetChangeState(
-            localIdentifier: id, isHidden: hidden,
+            localIdentifier: id, isHidden: hidden, isBurstFrame: false,
             modificationDate: Date(timeIntervalSince1970: 300), adjustmentVersion: "adj:none"
         )
     }

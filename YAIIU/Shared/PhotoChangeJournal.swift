@@ -7,6 +7,7 @@ private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.sel
 struct PhotoAssetChangeState: Equatable, Sendable {
     let localIdentifier: String
     let isHidden: Bool
+    let isBurstFrame: Bool
     let modificationDate: Date?
     let adjustmentVersion: String?
 }
@@ -460,7 +461,7 @@ enum PhotoChangeJournal {
         defer { sqlite3_finalize(inventoryUpsert) }
         guard sqlite3_prepare_v2(
             db,
-            "INSERT OR REPLACE INTO local_photo_assets(asset_id, is_hidden) VALUES (?, ?);",
+            "INSERT OR REPLACE INTO local_photo_assets(asset_id, is_hidden, is_burst_frame) VALUES (?, ?, ?);",
             -1, &inventoryUpsert, nil
         ) == SQLITE_OK else { return nil }
         for state in states where !deletedIdentifiers.contains(state.localIdentifier) {
@@ -468,6 +469,7 @@ enum PhotoChangeJournal {
             sqlite3_clear_bindings(inventoryUpsert)
             guard sqlite3_bind_text(inventoryUpsert, 1, state.localIdentifier, -1, SQLITE_TRANSIENT) == SQLITE_OK,
                   sqlite3_bind_int(inventoryUpsert, 2, state.isHidden ? 1 : 0) == SQLITE_OK,
+                  sqlite3_bind_int(inventoryUpsert, 3, state.isBurstFrame ? 1 : 0) == SQLITE_OK,
                   sqlite3_step(inventoryUpsert) == SQLITE_DONE
             else { return nil }
         }

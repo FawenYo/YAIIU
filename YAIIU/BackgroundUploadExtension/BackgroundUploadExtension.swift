@@ -839,6 +839,7 @@ final class BackgroundUploadExtensionCore {
                                     assetStates[asset.localIdentifier] = PhotoAssetChangeState(
                                         localIdentifier: asset.localIdentifier,
                                         isHidden: asset.isHidden,
+                                        isBurstFrame: asset.isNonRepresentativeBurstFrame,
                                         modificationDate: asset.modificationDate,
                                         adjustmentVersion: PhotoAssetAdjustmentVersion.make(for: asset)
                                     )

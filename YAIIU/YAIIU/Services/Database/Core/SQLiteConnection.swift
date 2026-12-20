@@ -11,7 +11,7 @@ final class SQLiteConnection {
     private var isInitialized = false
     private let initLock = NSLock()
     
-    private static let schemaVersion = 16
+    private static let schemaVersion = 17
     
     private init(databasePath: String? = nil) {
         dbQueue.async { [weak self] in
@@ -356,6 +356,7 @@ final class SQLiteConnection {
             if currentVersion < 14 { migrateToV14() }
             if currentVersion < 15 { createLivePhotoLinksTable() }
             if currentVersion < 16 { migrateToV16() }
+            if currentVersion < 17 { migrateToV17() }
 
             guard hasSchemaColumnsForCurrentVersion() else {
                 logError("Database migration incomplete; retaining schema version \(currentVersion)", category: .database)
@@ -594,6 +595,17 @@ final class SQLiteConnection {
     }
 
 
+    /// Migration to version 17: mark non-representative burst frames so the
+    /// Not Uploaded badge counts only assets the grid can show. Existing rows
+    /// lack the flag, so the inventory is re-seeded on the next foreground run.
+    private func migrateToV17() {
+        logInfo("Migrating database to version 17: adding inventory burst frame flag", category: .database)
+        if !tableColumns("local_photo_assets").contains("is_burst_frame") {
+            executeStatement("ALTER TABLE local_photo_assets ADD COLUMN is_burst_frame INTEGER NOT NULL DEFAULT 0;")
+        }
+        executeStatement("UPDATE local_photo_inventory_state SET is_ready = 0 WHERE id = 1;")
+    }
+
     private func hasSchemaColumnsForCurrentVersion() -> Bool {
         let syncMetadataColumns = tableColumns("sync_metadata")
         let serverAssetColumns = tableColumns("server_assets_cache")
@@ -608,7 +620,7 @@ final class SQLiteConnection {
             && ["source_checksum", "adjustment_version"].allSatisfy(serverAssetColumns.contains)
             && hashCacheColumns.contains("asset_adjustment_version")
             && uploadedAssetColumns.contains("asset_adjustment_version")
-            && ["asset_id", "is_hidden"].allSatisfy(inventoryColumns.contains)
+            && ["asset_id", "is_hidden", "is_burst_frame"].allSatisfy(inventoryColumns.contains)
             && ["id", "is_ready"].allSatisfy(inventoryStateColumns.contains)
             && ["immich_id", "icloud_id", "source_checksum", "adjustment_version"].allSatisfy(pendingMetadataColumns.contains)
             && ["asset_id", "enqueued_at"].allSatisfy(backgroundUploadQueueColumns.contains)

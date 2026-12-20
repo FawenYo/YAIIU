@@ -167,6 +167,13 @@ extension PHFetchOptions {
     }
 }
 
+extension PHAsset {
+    /// Burst frames other than the representative, which the grid's default fetch omits.
+    var isNonRepresentativeBurstFrame: Bool {
+        burstIdentifier != nil && !representsBurst
+    }
+}
+
 /// PhotoKit updated identifiers also include changes that do not modify media.
 /// Reuse a cache entry only when both the stored and current versions are known.
 enum PhotoAssetVersionPolicy {
@@ -292,7 +299,9 @@ final class BackgroundUploadDatabase {
             )
         """)
         exec("CREATE INDEX IF NOT EXISTS idx_background_upload_queue_enqueued_at ON background_upload_queue(enqueued_at)")
-        ensureUploadedAssetAdjustmentVersionColumn()
+        ensureColumn("uploaded_assets", "asset_adjustment_version", type: "TEXT")
+        // Lockstep commits write this inventory column before the host app migrates.
+        ensureColumn("local_photo_assets", "is_burst_frame", type: "INTEGER NOT NULL DEFAULT 0")
 
         // Older extension builds created RAW jobs without updating has_raw. Repair
         // that durable resource-presence fact so a confirmed primary never hides a
@@ -328,13 +337,16 @@ final class BackgroundUploadDatabase {
         }
     }
 
-    private func ensureUploadedAssetAdjustmentVersionColumn() {
+    /// No-op when the table does not exist yet; the host app creates it.
+    private func ensureColumn(_ table: String, _ column: String, type: String) {
         var statement: OpaquePointer?
+        var tableExists = false
         var hasColumn = false
-        if sqlite3_prepare_v2(db, "PRAGMA table_info(uploaded_assets);", -1, &statement, nil) == SQLITE_OK {
+        if sqlite3_prepare_v2(db, "PRAGMA table_info(\(table));", -1, &statement, nil) == SQLITE_OK {
             while sqlite3_step(statement) == SQLITE_ROW {
+                tableExists = true
                 if let columnName = sqlite3_column_text(statement, 1),
-                   String(cString: columnName) == "asset_adjustment_version" {
+                   String(cString: columnName) == column {
                     hasColumn = true
                     break
                 }
@@ -342,8 +354,8 @@ final class BackgroundUploadDatabase {
         }
         sqlite3_finalize(statement)
 
-        if !hasColumn {
-            exec("ALTER TABLE uploaded_assets ADD COLUMN asset_adjustment_version TEXT;")
+        if tableExists && !hasColumn {
+            exec("ALTER TABLE \(table) ADD COLUMN \(column) \(type);")
         }
     }
 
