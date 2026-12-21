@@ -19,6 +19,7 @@ struct PhotoAssetSnapshot: Sendable {
     let localIdentifier: String
     let modificationDate: Date?
     let isHidden: Bool
+    let isBurstFrame: Bool
     let creationDate: Date?
     let isFavorite: Bool
     let hasAdjustments: Bool
@@ -32,6 +33,7 @@ struct PhotoAssetSnapshot: Sendable {
         localIdentifier: String,
         modificationDate: Date?,
         isHidden: Bool = false,
+        isBurstFrame: Bool = false,
         creationDate: Date? = nil,
         isFavorite: Bool = false,
         hasAdjustments: Bool = false,
@@ -44,6 +46,7 @@ struct PhotoAssetSnapshot: Sendable {
         self.localIdentifier = localIdentifier
         self.modificationDate = modificationDate
         self.isHidden = isHidden
+        self.isBurstFrame = isBurstFrame
         self.creationDate = creationDate
         self.isFavorite = isFavorite
         self.hasAdjustments = hasAdjustments
@@ -83,6 +86,7 @@ struct PhotoAssetSnapshot: Sendable {
                 localIdentifier: asset.localIdentifier,
                 modificationDate: asset.modificationDate,
                 isHidden: isHidden,
+                isBurstFrame: asset.isNonRepresentativeBurstFrame,
                 adjustmentVersion: adjustmentVersion
             )
             return
@@ -99,6 +103,7 @@ struct PhotoAssetSnapshot: Sendable {
             localIdentifier: asset.localIdentifier,
             modificationDate: asset.modificationDate,
             isHidden: isHidden,
+            isBurstFrame: asset.isNonRepresentativeBurstFrame,
             creationDate: asset.creationDate,
             isFavorite: asset.isFavorite,
             hasAdjustments: asset.hasAdjustments,
@@ -222,6 +227,7 @@ struct ForegroundPhotoChangeBatch {
             states[snapshot.localIdentifier] = PhotoAssetChangeState(
                 localIdentifier: snapshot.localIdentifier,
                 isHidden: snapshot.isHidden,
+                isBurstFrame: snapshot.isBurstFrame,
                 modificationDate: snapshot.modificationDate,
                 adjustmentVersion: snapshot.adjustmentVersion
             )
@@ -1514,13 +1520,13 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
         publishForegroundBaselineProgress(PhotoKitBaselineProgress(completed: 0, total: assets.count, stage: .inventory))
         defer { publishForegroundBaselineProgress(nil) }
         var processed = 0
-        var batch: [(identifier: String, isHidden: Bool)] = []
+        var batch: [(identifier: String, isHidden: Bool, isBurstFrame: Bool)] = []
         batch.reserveCapacity(300)
         var succeeded = true
         let completed = PhotoLibraryEnumeration.forEach(
             in: assets, shouldStop: { !succeeded }
         ) { asset, _ in
-            batch.append((asset.localIdentifier, asset.isHidden))
+            batch.append((asset.localIdentifier, asset.isHidden, asset.isNonRepresentativeBurstFrame))
             processed += 1
             if batch.count == 300 {
                 if !db.appendLocalPhotoInventoryBatch(batch) { succeeded = false }

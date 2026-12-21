@@ -55,6 +55,8 @@
         BU0000010000000000000001 /* BackgroundUploadPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = BU0000020000000000000001 /* BackgroundUploadPolicy.swift */; };
         PJ0000010000000000000001 /* PhotoChangeJournal.swift in Sources */ = {isa = PBXBuildFile; fileRef = PJ0000020000000000000001 /* PhotoChangeJournal.swift */; };
         PJ0000030000000000000001 /* PhotoChangeJournal.swift in Sources */ = {isa = PBXBuildFile; fileRef = PJ0000020000000000000001 /* PhotoChangeJournal.swift */; };
+        DS0000010000000000000001 /* DatabaseSchema.swift in Sources */ = {isa = PBXBuildFile; fileRef = DS0000020000000000000001 /* DatabaseSchema.swift */; };
+        DS0000030000000000000001 /* DatabaseSchema.swift in Sources */ = {isa = PBXBuildFile; fileRef = DS0000020000000000000001 /* DatabaseSchema.swift */; };
         TS0000140000000000000001 /* BackgroundUploadPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = TS0000150000000000000001 /* BackgroundUploadPolicyTests.swift */; };
 		TS0000160000000000000001 /* HashPipelinePolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = TS0000170000000000000001 /* HashPipelinePolicyTests.swift */; };
 		PT0000010000000000000001 /* PhotoLibraryEnumerationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = PT0000020000000000000001 /* PhotoLibraryEnumerationTests.swift */; };
@@ -173,6 +175,7 @@
 		BC7F35252EFED8F200747537 /* SharedSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedSettings.swift; sourceTree = "<group>"; };
         BU0000020000000000000001 /* BackgroundUploadPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundUploadPolicy.swift; sourceTree = "<group>"; };
         PJ0000020000000000000001 /* PhotoChangeJournal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoChangeJournal.swift; sourceTree = "<group>"; };
+        DS0000020000000000000001 /* DatabaseSchema.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseSchema.swift; sourceTree = "<group>"; };
         TS0000150000000000000001 /* BackgroundUploadPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundUploadPolicyTests.swift; sourceTree = "<group>"; };
 		TS0000170000000000000001 /* HashPipelinePolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HashPipelinePolicyTests.swift; sourceTree = "<group>"; };
 		PT0000020000000000000001 /* PhotoLibraryEnumerationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoLibraryEnumerationTests.swift; sourceTree = "<group>"; };
@@ -384,6 +387,7 @@
 				BC7F35252EFED8F200747537 /* SharedSettings.swift */,
                 BU0000020000000000000001 /* BackgroundUploadPolicy.swift */,
                 PJ0000020000000000000001 /* PhotoChangeJournal.swift */,
+                DS0000020000000000000001 /* DatabaseSchema.swift */,
 				BC7F352C2EFED90000747537 /* SharedLogTypes.swift */,
 			);
 			path = Shared;
@@ -638,6 +642,7 @@
 				BC7F35282EFED8F200747537 /* SharedSettings.swift in Sources */,
                 BU0000010000000000000001 /* BackgroundUploadPolicy.swift in Sources */,
                 PJ0000010000000000000001 /* PhotoChangeJournal.swift in Sources */,
+                DS0000010000000000000001 /* DatabaseSchema.swift in Sources */,
 				BC7F352B2EFED90000747537 /* SharedLogTypes.swift in Sources */,
 				RF0000010000000000000001 /* PHAssetResource+ResolvedFilename.swift in Sources */,
 				2A0000320000000000000001 /* ImmichSQLiteImporter.swift in Sources */,
@@ -671,6 +676,7 @@
 				RF0000030000000000000001 /* PHAssetResource+ResolvedFilename.swift in Sources */,
                 BU0000030000000000000001 /* BackgroundUploadPolicy.swift in Sources */,
                 PJ0000030000000000000001 /* PhotoChangeJournal.swift in Sources */,
+                DS0000030000000000000001 /* DatabaseSchema.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

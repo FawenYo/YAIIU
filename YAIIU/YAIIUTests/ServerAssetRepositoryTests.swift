@@ -763,8 +763,8 @@ final class ServerAssetRepositoryTests: XCTestCase {
 
         XCTAssertTrue(hashRepository.beginLocalPhotoInventoryBootstrap())
         XCTAssertTrue(hashRepository.appendLocalPhotoInventoryBatch([
-            (identifier: "visible", isHidden: false),
-            (identifier: "hidden", isHidden: true)
+            (identifier: "visible", isHidden: false, isBurstFrame: false),
+            (identifier: "hidden", isHidden: true, isBurstFrame: false)
         ]))
         // An interrupted baseline must NEVER expose its partial count.
         XCTAssertNil(hashRepository.countNotUploadedVisibleAssets())
@@ -775,19 +775,41 @@ final class ServerAssetRepositoryTests: XCTestCase {
         XCTAssertTrue(hashRepository.beginLocalPhotoInventoryBootstrap())
         XCTAssertNil(hashRepository.countNotUploadedVisibleAssets())
         XCTAssertTrue(hashRepository.appendLocalPhotoInventoryBatch([
-            (identifier: "new-only", isHidden: false)
+            (identifier: "new-only", isHidden: false, isBurstFrame: false)
         ]))
         XCTAssertTrue(hashRepository.finishLocalPhotoInventoryBootstrap())
         XCTAssertEqual(hashRepository.countNotUploadedVisibleAssets(), 1)
         XCTAssertEqual(ids(for: "SELECT asset_id FROM local_photo_assets;"), ["new-only"])
     }
 
+    func testLocalPhotoCountExcludesNonRepresentativeBurstFrames() {
+        XCTAssertTrue(hashRepository.beginLocalPhotoInventoryBootstrap())
+        XCTAssertTrue(hashRepository.appendLocalPhotoInventoryBatch([
+            (identifier: "burst-representative", isHidden: false, isBurstFrame: false),
+            (identifier: "burst-frame", isHidden: false, isBurstFrame: true)
+        ]))
+        XCTAssertTrue(hashRepository.finishLocalPhotoInventoryBootstrap())
+        // The grid shows only the representative, so the badge must match it.
+        XCTAssertEqual(hashRepository.countNotUploadedVisibleAssets(), 1)
+
+        // A later PhotoKit read can change which frame represents the burst.
+        hashRepository.reconcileForegroundPendingAssets(snapshots: [
+            PhotoAssetSnapshot(localIdentifier: "burst-representative", modificationDate: nil, isBurstFrame: true),
+            PhotoAssetSnapshot(localIdentifier: "burst-frame", modificationDate: nil, isBurstFrame: false)
+        ])
+        XCTAssertEqual(
+            ids(for: "SELECT asset_id FROM local_photo_assets WHERE is_burst_frame = 0;"),
+            ["burst-frame"]
+        )
+        XCTAssertEqual(hashRepository.countNotUploadedVisibleAssets(), 1)
+    }
+
     func testInventoryRemainsUnreadyWhilePersistedDeltaReplays() {
         // This models an upgraded database with an old PhotoKit cursor.
         XCTAssertTrue(hashRepository.beginLocalPhotoInventoryBootstrap())
         XCTAssertTrue(hashRepository.appendLocalPhotoInventoryBatch([
-            (identifier: "kept", isHidden: false),
-            (identifier: "deleted", isHidden: false)
+            (identifier: "kept", isHidden: false, isBurstFrame: false),
+            (identifier: "deleted", isHidden: false, isBurstFrame: false)
         ]))
         XCTAssertFalse(hashRepository.isLocalPhotoInventoryReady())
         XCTAssertNil(hashRepository.countNotUploadedVisibleAssets())
@@ -831,7 +853,7 @@ final class ServerAssetRepositoryTests: XCTestCase {
     func testRecoveredHiddenPhotoHidesInventoryAndAcknowledgesPending() {
         XCTAssertTrue(hashRepository.beginLocalPhotoInventoryBootstrap())
         XCTAssertTrue(hashRepository.appendLocalPhotoInventoryBatch([
-            (identifier: "late-hidden", isHidden: false)
+            (identifier: "late-hidden", isHidden: false, isBurstFrame: false)
         ]))
         XCTAssertTrue(hashRepository.finishLocalPhotoInventoryBootstrap())
         execute("INSERT INTO foreground_photo_pending_assets(asset_id) VALUES ('late-hidden');")
@@ -848,7 +870,7 @@ final class ServerAssetRepositoryTests: XCTestCase {
     func testFailedHiddenAcknowledgementRollsBackInventory() {
         XCTAssertTrue(hashRepository.beginLocalPhotoInventoryBootstrap())
         XCTAssertTrue(hashRepository.appendLocalPhotoInventoryBatch([
-            (identifier: "hidden-pending", isHidden: false)
+            (identifier: "hidden-pending", isHidden: false, isBurstFrame: false)
         ]))
         XCTAssertTrue(hashRepository.finishLocalPhotoInventoryBootstrap())
         execute("""
@@ -869,7 +891,7 @@ final class ServerAssetRepositoryTests: XCTestCase {
         XCTAssertTrue(hashRepository.beginLocalPhotoInventoryBootstrap())
         let ids = ["primary-done", "raw-partial", "raw-receipt", "receipt", "pending", "new", "hidden"]
         XCTAssertTrue(hashRepository.appendLocalPhotoInventoryBatch(
-            ids.map { (identifier: $0, isHidden: $0 == "hidden") }
+            ids.map { (identifier: $0, isHidden: $0 == "hidden", isBurstFrame: false) }
         ))
         XCTAssertTrue(hashRepository.finishLocalPhotoInventoryBootstrap())
         execute("""
@@ -900,7 +922,7 @@ final class ServerAssetRepositoryTests: XCTestCase {
     func testLegacyNullableHashFlagsCountAsNotUploaded() {
         XCTAssertTrue(hashRepository.beginLocalPhotoInventoryBootstrap())
         XCTAssertTrue(hashRepository.appendLocalPhotoInventoryBatch([
-            (identifier: "legacy", isHidden: false)
+            (identifier: "legacy", isHidden: false, isBurstFrame: false)
         ]))
         XCTAssertTrue(hashRepository.finishLocalPhotoInventoryBootstrap())
         execute("""
@@ -1219,9 +1241,9 @@ final class ServerAssetRepositoryTests: XCTestCase {
         )
         XCTAssertTrue(hashRepository.beginLocalPhotoInventoryBootstrap())
         XCTAssertTrue(hashRepository.appendLocalPhotoInventoryBatch([
-            (identifier: "old-uploaded", isHidden: false),
-            (identifier: "new-local", isHidden: false),
-            (identifier: "hidden-local", isHidden: true)
+            (identifier: "old-uploaded", isHidden: false, isBurstFrame: false),
+            (identifier: "new-local", isHidden: false, isBurstFrame: false),
+            (identifier: "hidden-local", isHidden: true, isBurstFrame: false)
         ]))
         XCTAssertFalse(hashRepository.isLocalPhotoInventoryReady())
         XCTAssertTrue(hashRepository.commitInitialForegroundPhotoBootstrap(tokenData: Data([11])))
@@ -1241,9 +1263,9 @@ final class ServerAssetRepositoryTests: XCTestCase {
         )
         XCTAssertTrue(hashRepository.beginLocalPhotoInventoryBootstrap())
         XCTAssertTrue(hashRepository.appendLocalPhotoInventoryBatch([
-            (identifier: "receipt-only", isHidden: false),
-            (identifier: "uncached", isHidden: false),
-            (identifier: "hidden-receipt", isHidden: true)
+            (identifier: "receipt-only", isHidden: false, isBurstFrame: false),
+            (identifier: "uncached", isHidden: false, isBurstFrame: false),
+            (identifier: "hidden-receipt", isHidden: true, isBurstFrame: false)
         ]))
         uploadRepository.recordUploadedAsset(
             localIdentifier: "hidden-receipt", resourceType: "jpeg",
@@ -1267,7 +1289,7 @@ final class ServerAssetRepositoryTests: XCTestCase {
         )
         XCTAssertTrue(hashRepository.beginLocalPhotoInventoryBootstrap())
         XCTAssertTrue(hashRepository.appendLocalPhotoInventoryBatch([
-            (identifier: "hidden-legacy", isHidden: true)
+            (identifier: "hidden-legacy", isHidden: true, isBurstFrame: false)
         ]))
         XCTAssertTrue(hashRepository.finishLocalPhotoInventoryBootstrap())
         XCTAssertFalse(hashRepository.hashCacheRowsNeedingPhotoKitBaseline()
@@ -1304,7 +1326,7 @@ final class ServerAssetRepositoryTests: XCTestCase {
         )
         execute("INSERT INTO background_upload_queue(asset_id, enqueued_at) VALUES ('missing', 1);")
         XCTAssertTrue(hashRepository.beginLocalPhotoInventoryBootstrap())
-        XCTAssertTrue(hashRepository.appendLocalPhotoInventoryBatch([(identifier: "edited", isHidden: false)]))
+        XCTAssertTrue(hashRepository.appendLocalPhotoInventoryBatch([(identifier: "edited", isHidden: false, isBurstFrame: false)]))
         XCTAssertTrue(hashRepository.commitInitialForegroundPhotoBootstrap(tokenData: Data([33])))
         XCTAssertNil(hashRepository.getHashCache(localIdentifier: "missing"))
         XCTAssertFalse(uploadRepository.isAnyResourceUploaded(localIdentifier: "missing"))
@@ -1327,8 +1349,8 @@ final class ServerAssetRepositoryTests: XCTestCase {
         )
         XCTAssertTrue(hashRepository.beginLocalPhotoInventoryBootstrap())
         XCTAssertTrue(hashRepository.appendLocalPhotoInventoryBatch([
-            (identifier: "imported", isHidden: false),
-            (identifier: "local", isHidden: false)
+            (identifier: "imported", isHidden: false, isBurstFrame: false),
+            (identifier: "local", isHidden: false, isBurstFrame: false)
         ]))
         XCTAssertTrue(hashRepository.commitInitialForegroundPhotoBootstrap(tokenData: Data([34])))
         XCTAssertEqual(hashRepository.getPendingForegroundPhotoIdentifiers(), ["local"])
@@ -1367,8 +1389,8 @@ final class ServerAssetRepositoryTests: XCTestCase {
         )
         XCTAssertTrue(hashRepository.beginLocalPhotoInventoryBootstrap())
         XCTAssertTrue(hashRepository.appendLocalPhotoInventoryBatch([
-            (identifier: "old-uploaded", isHidden: false),
-            (identifier: "unhashed", isHidden: false)
+            (identifier: "old-uploaded", isHidden: false, isBurstFrame: false),
+            (identifier: "unhashed", isHidden: false, isBurstFrame: false)
         ]))
         execute("""
             CREATE TRIGGER reject_initial_foreground_cursor
@@ -1643,10 +1665,10 @@ final class ServerAssetRepositoryTests: XCTestCase {
     func testPendingFastPathOnlySkipsPhotoKitWhenNoHashOrReceiptExists() {
         XCTAssertTrue(hashRepository.beginLocalPhotoInventoryBootstrap())
         XCTAssertTrue(hashRepository.appendLocalPhotoInventoryBatch([
-            (identifier: "plain-visible", isHidden: false),
-            (identifier: "hidden", isHidden: true),
-            (identifier: "hashed", isHidden: false),
-            (identifier: "receipted", isHidden: false)
+            (identifier: "plain-visible", isHidden: false, isBurstFrame: false),
+            (identifier: "hidden", isHidden: true, isBurstFrame: false),
+            (identifier: "hashed", isHidden: false, isBurstFrame: false),
+            (identifier: "receipted", isHidden: false, isBurstFrame: false)
         ]))
         XCTAssertTrue(hashRepository.finishLocalPhotoInventoryBootstrap())
 
@@ -1814,7 +1836,7 @@ final class ServerAssetRepositoryTests: XCTestCase {
         }
         XCTAssertTrue(hashRepository.beginLocalPhotoInventoryBootstrap())
         XCTAssertTrue(hashRepository.appendLocalPhotoInventoryBatch([
-            (identifier: "asset-hidden", isHidden: true)
+            (identifier: "asset-hidden", isHidden: true, isBurstFrame: false)
         ]))
         XCTAssertTrue(hashRepository.finishLocalPhotoInventoryBootstrap())
 
@@ -2161,6 +2183,40 @@ final class ServerAssetRepositoryTests: XCTestCase {
         let result = try XCTUnwrap(ImmichSQLiteImporter.readLocalHashes(db: fixture.db, remoteChecksums: []))
         XCTAssertEqual(result.rows.map(\.localIdentifier), ["legacy"])
         XCTAssertNil(result.rows.first?.adjustmentVersion)
+    }
+
+    func testExtensionMigratesDatabaseBeforeHostAppRuns() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("extension-first-\(UUID().uuidString).sqlite")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var raw: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &raw), SQLITE_OK)
+        let legacy = try XCTUnwrap(raw)
+        XCTAssertEqual(sqlite3_exec(legacy, """
+            CREATE TABLE local_photo_assets (asset_id TEXT PRIMARY KEY NOT NULL, is_hidden INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE local_photo_inventory_state (id INTEGER PRIMARY KEY CHECK (id = 1), is_ready INTEGER NOT NULL DEFAULT 0);
+            INSERT INTO local_photo_inventory_state(id, is_ready) VALUES (1, 1);
+            PRAGMA user_version = 16;
+            """, nil, nil, nil), SQLITE_OK)
+        sqlite3_close(legacy)
+
+        // Only the extension opens the database after an app update.
+        _ = BackgroundUploadDatabase(testingDatabasePath: url.path)
+
+        XCTAssertEqual(sqlite3_open(url.path, &raw), SQLITE_OK)
+        let db = try XCTUnwrap(raw)
+        defer { sqlite3_close(db) }
+        func int(_ sql: String) -> Int32? {
+            var statement: OpaquePointer?
+            defer { sqlite3_finalize(statement) }
+            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK,
+                  sqlite3_step(statement) == SQLITE_ROW else { return nil }
+            return sqlite3_column_int(statement, 0)
+        }
+        XCTAssertEqual(int("PRAGMA user_version;"), Int32(DatabaseSchema.version))
+        XCTAssertEqual(int("SELECT COUNT(*) FROM pragma_table_info('local_photo_assets') WHERE name = 'is_burst_frame';"), 1)
+        XCTAssertEqual(int("SELECT is_ready FROM local_photo_inventory_state WHERE id = 1;"), 0)
+        XCTAssertNotNil(int("SELECT COUNT(*) FROM upload_jobs;"))
     }
 
     func testReleasedV8DatabaseMigratesToAdjustmentVersionColumns() {
@@ -2952,7 +3008,7 @@ private extension BackgroundUploadDatabase {
         var states: [String: PhotoAssetChangeState] = [:]
         for (id, version) in updatedAssetAdjustmentVersions {
             states[id] = PhotoAssetChangeState(
-                localIdentifier: id, isHidden: false,
+                localIdentifier: id, isHidden: false, isBurstFrame: false,
                 modificationDate: updatedAssetModificationDates[id], adjustmentVersion: version
             )
         }

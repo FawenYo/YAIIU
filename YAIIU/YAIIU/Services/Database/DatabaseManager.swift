@@ -210,7 +210,7 @@ final class DatabaseManager {
     }
 
     func appendLocalPhotoInventoryBatch(
-        _ entries: [(identifier: String, isHidden: Bool)]
+        _ entries: [(identifier: String, isHidden: Bool, isBurstFrame: Bool)]
     ) -> Bool {
         hashRepo.appendLocalPhotoInventoryBatch(entries)
     }

@@ -167,6 +167,13 @@ extension PHFetchOptions {
     }
 }
 
+extension PHAsset {
+    /// Burst frames other than the representative, which the grid's default fetch omits.
+    var isNonRepresentativeBurstFrame: Bool {
+        burstIdentifier != nil && !representsBurst
+    }
+}
+
 /// PhotoKit updated identifiers also include changes that do not modify media.
 /// Reuse a cache entry only when both the stored and current versions are known.
 enum PhotoAssetVersionPolicy {
@@ -259,40 +266,13 @@ final class BackgroundUploadDatabase {
         }
         sqlite3_finalize(stmt)
 
-        // The background upload extension may launch before the host app gets a
-        // chance to run schema setup, so ensure its persistent checkpoint and durable
-        // delta queue exist here.
-        exec("""
-            CREATE TABLE IF NOT EXISTS change_tokens (
-                id INTEGER PRIMARY KEY CHECK (id = 1),
-                token_data BLOB,
-                updated_at REAL NOT NULL
-            )
-        """)
-        exec("""
-            CREATE TABLE IF NOT EXISTS background_upload_queue (
-                asset_id TEXT PRIMARY KEY NOT NULL,
-                enqueued_at REAL NOT NULL
-            )
-        """)
-        // Both processes use the same app-group SQLite DB, but maintain
-        // independent PhotoKit tokens. Reinsert foreground work when the
-        // extension invalidates a hash after foreground cursor advancement.
-        exec("""
-            CREATE TABLE IF NOT EXISTS foreground_photo_pending_assets (
-                asset_id TEXT PRIMARY KEY NOT NULL
-            )
-        """)
-        exec("""
-            CREATE TABLE IF NOT EXISTS background_upload_state (
-                id INTEGER PRIMARY KEY CHECK (id = 1),
-                bootstrap_token_data BLOB,
-                destination_identity TEXT,
-                updated_at REAL NOT NULL
-            )
-        """)
-        exec("CREATE INDEX IF NOT EXISTS idx_background_upload_queue_enqueued_at ON background_upload_queue(enqueued_at)")
-        ensureUploadedAssetAdjustmentVersionColumn()
+        // An app update can launch this extension before the host app ever runs,
+        // so it must bring the shared database to the current schema itself.
+        if let db {
+            DatabaseSchema.prepare(db: db) { level, message in
+                print("[BackgroundUploadDatabase] \(level.symbol) \(message)")
+            }
+        }
 
         // Older extension builds created RAW jobs without updating has_raw. Repair
         // that durable resource-presence fact so a confirmed primary never hides a
@@ -325,25 +305,6 @@ final class BackgroundUploadDatabase {
                 print("[BackgroundUploadDatabase] SQL execution error: \(msg)")
                 print("[BackgroundUploadDatabase] Failed SQL: \(sql)")
             }
-        }
-    }
-
-    private func ensureUploadedAssetAdjustmentVersionColumn() {
-        var statement: OpaquePointer?
-        var hasColumn = false
-        if sqlite3_prepare_v2(db, "PRAGMA table_info(uploaded_assets);", -1, &statement, nil) == SQLITE_OK {
-            while sqlite3_step(statement) == SQLITE_ROW {
-                if let columnName = sqlite3_column_text(statement, 1),
-                   String(cString: columnName) == "asset_adjustment_version" {
-                    hasColumn = true
-                    break
-                }
-            }
-        }
-        sqlite3_finalize(statement)
-
-        if !hasColumn {
-            exec("ALTER TABLE uploaded_assets ADD COLUMN asset_adjustment_version TEXT;")
         }
     }
 

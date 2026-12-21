@@ -1474,7 +1474,9 @@ final class HashCacheRepository {
 
     /// Small committed windows, bounded native PhotoKit allocations and
     /// no massive in-memory PHAsset array during the one-time upgrade.
-    func appendLocalPhotoInventoryBatch(_ entries: [(identifier: String, isHidden: Bool)]) -> Bool {
+    func appendLocalPhotoInventoryBatch(
+        _ entries: [(identifier: String, isHidden: Bool, isBurstFrame: Bool)]
+    ) -> Bool {
         guard !entries.isEmpty else { return true }
         connection.ensureInitialized()
         return connection.dbQueue.sync {
@@ -1482,7 +1484,7 @@ final class HashCacheRepository {
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(
                 connection.db,
-                "INSERT OR REPLACE INTO local_photo_assets(asset_id, is_hidden) VALUES (?, ?);",
+                "INSERT OR REPLACE INTO local_photo_assets(asset_id, is_hidden, is_burst_frame) VALUES (?, ?, ?);",
                 -1, &stmt, nil
             ) == SQLITE_OK else {
                 sqlite3_finalize(stmt)
@@ -1498,6 +1500,7 @@ final class HashCacheRepository {
                     stmt, 1, (entry.identifier as NSString).utf8String, -1, transient
                 ) == SQLITE_OK,
                     sqlite3_bind_int(stmt, 2, entry.isHidden ? 1 : 0) == SQLITE_OK,
+                    sqlite3_bind_int(stmt, 3, entry.isBurstFrame ? 1 : 0) == SQLITE_OK,
                     sqlite3_step(stmt) == SQLITE_DONE else {
                     connection.rollbackTransaction()
                     return false
@@ -1612,6 +1615,8 @@ final class HashCacheRepository {
     /// Mirror getAllSyncStatusAsync: an unchecked hash with a server cache is
     /// pending; RAW pairs require both primary and RAW resources. Receipts count
     /// as uploaded even when the hash cache has an older is_on_server value.
+    /// Counts only assets the grid can display, so the badge matches the
+    /// Not Uploaded gallery; non-representative burst frames are excluded.
     func countNotUploadedVisibleAssets() -> Int? {
         connection.ensureInitialized()
         return connection.dbQueue.sync {
@@ -1631,7 +1636,7 @@ final class HashCacheRepository {
                 SELECT COUNT(*)
                 FROM local_photo_assets a
                 LEFT JOIN hash_cache h ON h.asset_id = a.asset_id
-                WHERE a.is_hidden = 0 AND (
+                WHERE a.is_hidden = 0 AND a.is_burst_frame = 0 AND (
                     h.asset_id IS NULL
                     OR (h.checked_at IS NULL AND EXISTS (
                         SELECT 1 FROM server_assets_cache LIMIT 1
@@ -1880,6 +1885,7 @@ final class HashCacheRepository {
                     CREATE TEMP TABLE IF NOT EXISTS foreground_snapshot (
                         asset_id TEXT PRIMARY KEY,
                         is_hidden INTEGER,
+                        is_burst_frame INTEGER,
                         modified_at REAL,
                         adjustment_version TEXT
                     );
@@ -1888,7 +1894,7 @@ final class HashCacheRepository {
 
                 var insert: OpaquePointer?
                 guard sqlite3_prepare_v2(db,
-                    "INSERT INTO foreground_snapshot(asset_id, is_hidden, modified_at, adjustment_version) VALUES (?, ?, ?, ?);",
+                    "INSERT INTO foreground_snapshot(asset_id, is_hidden, is_burst_frame, modified_at, adjustment_version) VALUES (?, ?, ?, ?, ?);",
                     -1, &insert, nil
                 ) == SQLITE_OK else {
                     sqlite3_finalize(insert)
@@ -1900,15 +1906,16 @@ final class HashCacheRepository {
                     sqlite3_clear_bindings(insert)
                     sqlite3_bind_text(insert, 1, (snapshot.localIdentifier as NSString).utf8String, -1, nil)
                     sqlite3_bind_int(insert, 2, snapshot.isHidden ? 1 : 0)
+                    sqlite3_bind_int(insert, 3, snapshot.isBurstFrame ? 1 : 0)
                     if let date = snapshot.modificationDate {
-                        sqlite3_bind_double(insert, 3, date.timeIntervalSince1970)
-                    } else {
-                        sqlite3_bind_null(insert, 3)
-                    }
-                    if let adjustmentVersion = snapshot.adjustmentVersion {
-                        sqlite3_bind_text(insert, 4, (adjustmentVersion as NSString).utf8String, -1, nil)
+                        sqlite3_bind_double(insert, 4, date.timeIntervalSince1970)
                     } else {
                         sqlite3_bind_null(insert, 4)
+                    }
+                    if let adjustmentVersion = snapshot.adjustmentVersion {
+                        sqlite3_bind_text(insert, 5, (adjustmentVersion as NSString).utf8String, -1, nil)
+                    } else {
+                        sqlite3_bind_null(insert, 5)
                     }
                     if sqlite3_step(insert) != SQLITE_DONE {
                         insertOK = false
@@ -1998,8 +2005,8 @@ final class HashCacheRepository {
                       // Inventory and foreground PhotoKit cursor commit atomically.
                       execute("DELETE FROM local_photo_assets;"),
                       execute("""
-                        INSERT INTO local_photo_assets(asset_id, is_hidden)
-                        SELECT asset_id, is_hidden FROM foreground_snapshot;
+                        INSERT INTO local_photo_assets(asset_id, is_hidden, is_burst_frame)
+                        SELECT asset_id, is_hidden, is_burst_frame FROM foreground_snapshot;
                         """),
                       execute("""
                         INSERT OR REPLACE INTO local_photo_inventory_state(id, is_ready)
@@ -2027,6 +2034,7 @@ final class HashCacheRepository {
                     PhotoAssetChangeState(
                         localIdentifier: $0.localIdentifier,
                         isHidden: $0.isHidden,
+                        isBurstFrame: $0.isBurstFrame,
                         modificationDate: $0.modificationDate,
                         adjustmentVersion: $0.adjustmentVersion
                     )
@@ -2170,8 +2178,8 @@ final class HashCacheRepository {
             var inventoryUpsert: OpaquePointer?
             guard sqlite3_prepare_v2(
                 self.connection.db,
-                "INSERT INTO local_photo_assets(asset_id, is_hidden) VALUES (?, 0) "
-                  + "ON CONFLICT(asset_id) DO UPDATE SET is_hidden = 0;",
+                "INSERT INTO local_photo_assets(asset_id, is_hidden, is_burst_frame) VALUES (?, 0, ?) "
+                  + "ON CONFLICT(asset_id) DO UPDATE SET is_hidden = 0, is_burst_frame = excluded.is_burst_frame;",
                 -1, &inventoryUpsert, nil
             ) == SQLITE_OK,
             sqlite3_prepare_v2(
@@ -2237,6 +2245,7 @@ final class HashCacheRepository {
                     (snapshot.localIdentifier as NSString).utf8String, -1,
                     unsafeBitCast(-1, to: sqlite3_destructor_type.self)
                 )
+                sqlite3_bind_int(inventoryUpsert, 2, snapshot.isBurstFrame ? 1 : 0)
                 guard sqlite3_step(inventoryUpsert) == SQLITE_DONE else {
                     return Set(snapshots.map(\.localIdentifier))
                 }
