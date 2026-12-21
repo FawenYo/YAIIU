@@ -2185,6 +2185,40 @@ final class ServerAssetRepositoryTests: XCTestCase {
         XCTAssertNil(result.rows.first?.adjustmentVersion)
     }
 
+    func testExtensionMigratesDatabaseBeforeHostAppRuns() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("extension-first-\(UUID().uuidString).sqlite")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var raw: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &raw), SQLITE_OK)
+        let legacy = try XCTUnwrap(raw)
+        XCTAssertEqual(sqlite3_exec(legacy, """
+            CREATE TABLE local_photo_assets (asset_id TEXT PRIMARY KEY NOT NULL, is_hidden INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE local_photo_inventory_state (id INTEGER PRIMARY KEY CHECK (id = 1), is_ready INTEGER NOT NULL DEFAULT 0);
+            INSERT INTO local_photo_inventory_state(id, is_ready) VALUES (1, 1);
+            PRAGMA user_version = 16;
+            """, nil, nil, nil), SQLITE_OK)
+        sqlite3_close(legacy)
+
+        // Only the extension opens the database after an app update.
+        _ = BackgroundUploadDatabase(testingDatabasePath: url.path)
+
+        XCTAssertEqual(sqlite3_open(url.path, &raw), SQLITE_OK)
+        let db = try XCTUnwrap(raw)
+        defer { sqlite3_close(db) }
+        func int(_ sql: String) -> Int32? {
+            var statement: OpaquePointer?
+            defer { sqlite3_finalize(statement) }
+            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK,
+                  sqlite3_step(statement) == SQLITE_ROW else { return nil }
+            return sqlite3_column_int(statement, 0)
+        }
+        XCTAssertEqual(int("PRAGMA user_version;"), Int32(DatabaseSchema.version))
+        XCTAssertEqual(int("SELECT COUNT(*) FROM pragma_table_info('local_photo_assets') WHERE name = 'is_burst_frame';"), 1)
+        XCTAssertEqual(int("SELECT is_ready FROM local_photo_inventory_state WHERE id = 1;"), 0)
+        XCTAssertNotNil(int("SELECT COUNT(*) FROM upload_jobs;"))
+    }
+
     func testReleasedV8DatabaseMigratesToAdjustmentVersionColumns() {
         execute("ALTER TABLE hash_cache DROP COLUMN asset_adjustment_version;")
         execute("ALTER TABLE uploaded_assets DROP COLUMN asset_adjustment_version;")
