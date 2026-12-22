@@ -39,6 +39,41 @@ final class HashPipelinePolicyTests: XCTestCase {
         XCTAssertLessThanOrEqual(maximumActiveCount, limit)
     }
 
+    func testHashingKeepsOneStreamWhileThumbnailsLoad() async {
+        let gate = HashThumbnailYield()
+        let first = await gate.acquire(isThumbnailLoading: { true })
+        XCTAssertTrue(first, "one stream must always proceed")
+
+        let second = Task { await gate.acquire(maxWait: 60, pollInterval: 0.01, isThumbnailLoading: { true }) }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        second.cancel()
+        let secondAdmitted = await second.value
+        XCTAssertFalse(secondAdmitted)
+
+        let afterLoading = await gate.acquire(isThumbnailLoading: { false })
+        XCTAssertTrue(afterLoading)
+        // A cancelled wait must not have consumed a stream.
+        gate.release()
+        gate.release()
+        let idle = await gate.acquire(isThumbnailLoading: { true })
+        XCTAssertTrue(idle)
+    }
+
+    func testStuckThumbnailCannotBlockHashingForever() async {
+        let gate = HashThumbnailYield()
+        _ = await gate.acquire(isThumbnailLoading: { true })
+        let admitted = await gate.acquire(maxWait: 0.05, pollInterval: 0.01, isThumbnailLoading: { true })
+        XCTAssertTrue(admitted)
+    }
+
+    func testThumbnailSizeCoversCellWithoutLargeOvershoot() {
+        for (width, scale) in [(129.0, 3.0), (144.67, 3.0), (225.3, 2.0)] {
+            let side = ThumbnailCache.targetSize(forGridCellWidth: width, displayScale: scale).width
+            XCTAssertGreaterThanOrEqual(side, width * scale)
+            XCTAssertLessThan(side, width * scale + 17)
+        }
+    }
+
     func testProcessConcurrentlyRunsEveryElementOnce() async {
         let counter = ConcurrencyProbe()
 
