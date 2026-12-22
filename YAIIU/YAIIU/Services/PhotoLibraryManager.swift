@@ -159,6 +159,11 @@ struct PhotoKitBaselineProgress: Equatable, Sendable {
 
 
 
+/// Journal entries read by the running replay. PhotoKit does not report a total.
+final class ForegroundReplayProgress: ObservableObject {
+    @Published fileprivate(set) var changesRead = 0
+}
+
 extension PhotoChangeWindow {
     func journalRange(snapshots: [PhotoAssetSnapshot]) -> PhotoChangeJournalRange {
         var states: [String: PhotoAssetChangeState] = [:]
@@ -209,8 +214,9 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
     @Published private(set) var isLoading: Bool = false
     @Published private(set) var assetCount: Int = 0
     @Published private(set) var foregroundBaselineProgress: PhotoKitBaselineProgress?
-    /// Journal entries read by the running replay. PhotoKit does not report a total.
-    @Published private(set) var foregroundChangesRead = 0
+    /// Not `@Published`: only the status text observes it, so frequent updates
+    /// do not re-evaluate every view that observes this manager.
+    let foregroundReplayProgress = ForegroundReplayProgress()
     /// Invalidates PhotoKit-based grid filters when favorites or album membership changes.
     @Published private(set) var libraryRevision: Int = 0
     /// A live PhotoKit event makes the persisted inventory potentially stale
@@ -972,9 +978,9 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
     }
 
     private func publishForegroundChangesRead(_ count: Int) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.foregroundChangesRead != count else { return }
-            self.foregroundChangesRead = count
+        DispatchQueue.main.async { [foregroundReplayProgress] in
+            guard foregroundReplayProgress.changesRead != count else { return }
+            foregroundReplayProgress.changesRead = count
         }
     }
 
