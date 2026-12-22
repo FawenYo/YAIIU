@@ -306,6 +306,41 @@ final class HashMemoryPressureThrottle: @unchecked Sendable {
     }
 }
 
+/// Lets on-screen thumbnails go first: while any are loading, hashing starts no
+/// second PhotoKit stream. One stream always proceeds and each wait is bounded,
+/// so a thumbnail that never arrives cannot stall a run.
+final class HashThumbnailYield: @unchecked Sendable {
+    private let lock = NSLock()
+    private var activeStreams = 0
+
+    /// true = admitted (caller MUST release); false = cancelled while waiting.
+    func acquire(
+        maxWait: TimeInterval = 10,
+        pollInterval: TimeInterval = 0.2,
+        isThumbnailLoading: () -> Bool
+    ) async -> Bool {
+        let deadline = ProcessInfo.processInfo.systemUptime + maxWait
+        while !Task.isCancelled {
+            let shouldYield = isThumbnailLoading() && ProcessInfo.processInfo.systemUptime < deadline
+            if admit(onlyIfIdle: shouldYield) { return true }
+            try? await Task.sleep(nanoseconds: UInt64(pollInterval * 1_000_000_000))
+        }
+        return false
+    }
+
+    func release() {
+        lock.withLock { activeStreams -= 1 }
+    }
+
+    private func admit(onlyIfIdle: Bool) -> Bool {
+        lock.withLock {
+            guard !onlyIfIdle || activeStreams == 0 else { return false }
+            activeStreams += 1
+            return true
+        }
+    }
+}
+
 /// Whole-run hashing totals. Per-asset timings mix iCloud download latency
 /// with local work, so delivery strategies are compared on run throughput.
 final class HashRunStats: @unchecked Sendable {
@@ -420,6 +455,8 @@ class HashManager: ObservableObject {
     private static let photoKitRequestSlots = ResourceBudget(
         limit: Int64(HashPipelinePolicy.photoKitRequestWindow)
     )
+    /// Process-wide for the same reason as `photoKitRequestSlots`.
+    private static let thumbnailYield = HashThumbnailYield()
     /// Batch size for server checks
     private let checkBatchSize = 10
     /// Batch size for iCloud ID lookups
@@ -1051,14 +1088,23 @@ class HashManager: ObservableObject {
             slots.release(1)
             return
         }
+        guard await Self.thumbnailYield.acquire(
+            isThumbnailLoading: { ThumbnailCache.shared.isLoadingThumbnails }
+        ) else {
+            memoryPressureThrottle.releaseIfNeeded(pressurePermitHeld)
+            slots.release(1)
+            return
+        }
 
         let hashStartedAt = Date()
         let result: MultiResourceHashResult
         do {
             result = try await HashService.shared.streamHash(resources)
+            Self.thumbnailYield.release()
             memoryPressureThrottle.releaseIfNeeded(pressurePermitHeld)
             slots.release(1)
         } catch {
+            Self.thumbnailYield.release()
             memoryPressureThrottle.releaseIfNeeded(pressurePermitHeld)
             slots.release(1)
             guard !Task.isCancelled else { return }

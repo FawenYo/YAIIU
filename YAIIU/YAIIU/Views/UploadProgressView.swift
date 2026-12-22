@@ -226,7 +226,7 @@ struct UploadItemRow: View {
             // Do not decode the gallery's much larger preview during uploads.
             ThumbnailCache.shared.getThumbnail(
                 for: item.asset, targetSize: CGSize(width: 150, height: 150)
-            ) { image in
+            ) { image, _ in
                 Task { @MainActor in
                     // Old cache cancellation is keyed by asset, not consumer.
                     // Preserve shared requests and ignore results for hidden rows.

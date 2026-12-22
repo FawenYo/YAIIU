@@ -9,11 +9,12 @@ final class ThumbnailCache {
     static let defaultTargetSize = CGSize(width: 480, height: 480)
 
     /// Request the rendered grid cell's pixel size, rounded up to avoid a
-    /// new PhotoKit cache key for tiny layout changes. Cap iPad allocations.
+    /// new PhotoKit cache key for tiny layout changes. Every extra pixel costs
+    /// cache capacity, so stay close to the cell. Cap iPad allocations.
     static func targetSize(forGridCellWidth width: CGFloat, displayScale: CGFloat) -> CGSize {
         guard width > 0, displayScale > 0 else { return defaultTargetSize }
         let requiredPixels = ceil(width * displayScale)
-        let side = min(1024, max(480, ceil(requiredPixels / 64) * 64))
+        let side = min(1024, ceil(requiredPixels / 16) * 16)
         return CGSize(width: side, height: side)
     }
     
@@ -26,7 +27,11 @@ final class ThumbnailCache {
     /// main thread, which is saturated by grid layout during fast scrolling.
     private let preheatQueue = DispatchQueue(label: "com.fawenyo.yaiiu.thumbnail-preheat", qos: .userInitiated)
     
-    private var pendingRequests: [String: [(token: UUID, callback: (UIImage?) -> Void)]] = [:]
+    /// `isDegraded` is true for a low-quality preview that a later call replaces.
+    /// A nil image with `isDegraded == false` means the request failed.
+    typealias ThumbnailHandler = (_ image: UIImage?, _ isDegraded: Bool) -> Void
+
+    private var pendingRequests: [String: [(token: UUID, callback: ThumbnailHandler)]] = [:]
     private var activeRequestIDs: [String: PHImageRequestID] = [:]
     /// A revision changes the cache key without clearing unrelated photos.
     /// Old in-flight PhotoKit results can only populate their obsolete key.
@@ -138,6 +143,13 @@ final class ThumbnailCache {
         preheatQueue.async { [cachingImageManager] in cachingImageManager.stopCachingImagesForAllAssets() }
     }
 
+    /// Whether an on-screen view is still waiting for its full-quality image.
+    var isLoadingThumbnails: Bool {
+        os_unfair_lock_lock(&pendingLock)
+        defer { os_unfair_lock_unlock(&pendingLock) }
+        return !pendingRequests.isEmpty
+    }
+
     func cachedThumbnail(for localIdentifier: String, targetSize: CGSize) -> UIImage? {
         cache.object(forKey: key(for: localIdentifier, targetSize: targetSize) as NSString)
     }
@@ -167,13 +179,13 @@ final class ThumbnailCache {
     func getThumbnail(
         for asset: PHAsset,
         targetSize: CGSize = ThumbnailCache.defaultTargetSize,
-        completion: @escaping (UIImage?) -> Void
+        completion: @escaping ThumbnailHandler
     ) -> UUID? {
         let cacheKey = key(for: asset.localIdentifier, targetSize: targetSize) as NSString
         
         if let cachedImage = cache.object(forKey: cacheKey) {
             DispatchQueue.main.async {
-                completion(cachedImage)
+                completion(cachedImage, false)
             }
             return nil
         }
@@ -228,10 +240,24 @@ final class ThumbnailCache {
             let isCancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
             
             if isCancelled {
+                // Our own cancellations unregister the request first, and a new
+                // request for the same photo may already be waiting under this
+                // key. Only a registered request was cancelled by PhotoKit.
+                let cancelledID = (info?[PHImageResultRequestIDKey] as? NSNumber)?.int32Value
                 os_unfair_lock_lock(&self.pendingLock)
-                self.pendingRequests.removeValue(forKey: keyString)
+                guard let cancelledID, self.activeRequestIDs[keyString] == cancelledID else {
+                    os_unfair_lock_unlock(&self.pendingLock)
+                    return
+                }
+                let callbacks = (self.pendingRequests.removeValue(forKey: keyString) ?? []).map(\.callback)
                 self.activeRequestIDs.removeValue(forKey: keyString)
                 os_unfair_lock_unlock(&self.pendingLock)
+
+                DispatchQueue.main.async {
+                    for callback in callbacks {
+                        callback(nil, false)
+                    }
+                }
                 return
             }
             
@@ -250,7 +276,7 @@ final class ThumbnailCache {
                 }
                 
                 os_unfair_lock_lock(&self.pendingLock)
-                let callbacks: [(UIImage?) -> Void]
+                let callbacks: [ThumbnailHandler]
                 if isDegraded {
                     callbacks = (self.pendingRequests[keyString] ?? []).map(\.callback)
                 } else {
@@ -261,7 +287,7 @@ final class ThumbnailCache {
                 
                 DispatchQueue.main.async {
                     for callback in callbacks {
-                        callback(image)
+                        callback(image, isDegraded)
                     }
                 }
             } else if !isDegraded {
@@ -272,7 +298,7 @@ final class ThumbnailCache {
                 
                 DispatchQueue.main.async {
                     for callback in callbacks {
-                        callback(nil)
+                        callback(nil, false)
                     }
                 }
             }

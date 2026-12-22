@@ -130,6 +130,8 @@ struct PhotoThumbnailView: View {
     let isGeometrySource: Bool
     
     @State private var thumbnail: UIImage?
+    /// Whether `thumbnail` is a full-quality image rather than a placeholder.
+    @State private var isThumbnailSharp = false
     @State private var hasRAW: Bool = false
     /// Fast-format placeholder request, cancelled when the cell leaves or reloads.
     @State private var fastRequestID: PHImageRequestID?
@@ -142,6 +144,8 @@ struct PhotoThumbnailView: View {
     /// Full-quality decodes and RAW lookups start only for cells that stay on
     /// screen this long; fast scrolling shows local placeholders instead.
     private static let qualityRequestDelay: UInt64 = 150_000_000
+    /// Waits before retrying a failed full-quality request, one per attempt.
+    private static let qualityRetryDelays: [UInt64] = [2_000_000_000, 6_000_000_000]
     
     init(asset: PHAsset, isSelected: Bool, isSelectionMode: Bool, isUploaded: Bool) {
         self.asset = asset
@@ -296,6 +300,7 @@ struct PhotoThumbnailView: View {
             // Release the decoded UIImage as soon as the cell disappears;
             // NSCache (with its own memory budget) handles revisits instead.
             thumbnail = nil
+            isThumbnailSharp = false
         }
         .onChange(of: targetSize) { oldSize, _ in
             cancelThumbnailRequest(targetSize: oldSize)
@@ -409,6 +414,7 @@ struct PhotoThumbnailView: View {
         let cachedThumbnail = cache.cachedThumbnail(for: assetIdentifier, targetSize: targetSize)
         if let cachedThumbnail {
             thumbnail = cachedThumbnail
+            isThumbnailSharp = true
         } else if thumbnail == nil {
             fastRequestID = cache.requestFastThumbnail(for: asset, targetSize: targetSize) { [self] image in
                 guard self.isViewActive, self.thumbnailLoadRevision == revision,
@@ -425,12 +431,7 @@ struct PhotoThumbnailView: View {
             guard !Task.isCancelled, self.isViewActive, self.thumbnailLoadRevision == revision else { return }
 
             if cachedThumbnail == nil {
-                self.thumbnailRequestToken = cache.getThumbnail(for: asset, targetSize: targetSize) { [self] image in
-                    guard self.isViewActive, self.thumbnailLoadRevision == revision else { return }
-                    if let image {
-                        self.thumbnail = image
-                    }
-                }
+                self.requestQualityThumbnail(for: asset, targetSize: targetSize, revision: revision)
             }
 
             if cachedRAW == nil {
@@ -439,6 +440,27 @@ struct PhotoThumbnailView: View {
                 ) { [self] hasRAWResource in
                     guard self.isViewActive, self.thumbnailLoadRevision == revision else { return }
                     self.hasRAW = hasRAWResource
+                }
+            }
+        }
+    }
+
+    private func requestQualityThumbnail(for asset: PHAsset, targetSize: CGSize, revision: Int, attempt: Int = 0) {
+        thumbnailRequestToken = ThumbnailCache.shared.getThumbnail(for: asset, targetSize: targetSize) { [self] image, isDegraded in
+            guard self.isViewActive, self.thumbnailLoadRevision == revision else { return }
+            if let image {
+                // An edited photo keeps its previous sharp image until the new one is final.
+                guard !isDegraded || !self.isThumbnailSharp else { return }
+                self.thumbnail = image
+                self.isThumbnailSharp = !isDegraded
+            } else if !isDegraded, attempt < Self.qualityRetryDelays.count {
+                // Without a retry the cell would keep its placeholder until scrolled away.
+                self.qualityTask = Task { @MainActor [self] in
+                    try? await Task.sleep(nanoseconds: Self.qualityRetryDelays[attempt])
+                    guard !Task.isCancelled, self.isViewActive, self.thumbnailLoadRevision == revision else { return }
+                    self.requestQualityThumbnail(
+                        for: asset, targetSize: targetSize, revision: revision, attempt: attempt + 1
+                    )
                 }
             }
         }
