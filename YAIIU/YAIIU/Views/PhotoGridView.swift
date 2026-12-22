@@ -975,7 +975,7 @@ struct PhotoGridView: View {
                     .scaleEffect(0.7)
                     .padding(.vertical, 2)
 
-                Text(getCompactProcessingStatusText())
+                Text(getProcessingStatusText())
                     .font(.system(size: 12).monospacedDigit())
                     .foregroundColor(.secondary)
                     .lineLimit(1)
@@ -993,23 +993,13 @@ struct PhotoGridView: View {
         }
     }
 
-    private func getCompactProcessingStatusText() -> String {
-        switch processingStage {
-        case let .analyzing(current, total):
-            return total > 0
-                ? L10n.PhotoGrid.processingAnalyzing(current, total)
-                : L10n.PhotoGrid.processingPreparing
-        case let .checking(current, total):
-            return total > 0
-                ? L10n.PhotoGrid.processingComparing(current, total)
-                : L10n.PhotoGrid.processingPreparing
-        default:
-            return L10n.PhotoGrid.processingPreparing
-        }
-    }
-    
     private func getProcessingStatusText() -> String {
         switch processingStage {
+        case .readingPhotoLibrary:
+            let changesRead = photoLibraryManager.foregroundChangesRead
+            return changesRead > 0
+                ? L10n.PhotoGrid.processingReadingChanges(changesRead)
+                : L10n.PhotoGrid.processingReadingPhotoLibrary
         case let .analyzing(current, total):
             return total > 0
                 ? L10n.PhotoGrid.processingAnalyzing(current, total)

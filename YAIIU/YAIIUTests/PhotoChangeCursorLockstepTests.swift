@@ -218,7 +218,7 @@ final class PhotoChangeCursorLockstepTests: XCTestCase {
             BEGIN SELECT RAISE(ABORT, 'forced failure'); END;
             """)
         let snapshots = [PhotoAssetSnapshot(localIdentifier: "new", modificationDate: nil, adjustmentVersion: "adj:none")]
-        var window = ForegroundPhotoChangeBatch()
+        var window = PhotoChangeWindow()
         window.append(affected: ["new"], deleted: [], tokenData: next)
 
         let result = hashRepository.commitForegroundPhotoJournalWindow(
@@ -247,7 +247,7 @@ final class PhotoChangeCursorLockstepTests: XCTestCase {
                 adjustmentVersion: "adj:2"
             ),
         ]
-        var window = ForegroundPhotoChangeBatch()
+        var window = PhotoChangeWindow()
         window.append(affected: ["new", "edited"], updated: ["edited"], deleted: [], tokenData: next)
 
         let result = hashRepository.commitForegroundPhotoJournalWindow(
@@ -266,7 +266,7 @@ final class PhotoChangeCursorLockstepTests: XCTestCase {
     func testForegroundWindowWithUnresolvedUpdateAdvancesOnlyForegroundCursor() {
         establishInventory(["unresolved"], token: start)
         background.saveChangeToken(start)
-        var window = ForegroundPhotoChangeBatch()
+        var window = PhotoChangeWindow()
         window.append(affected: ["unresolved"], updated: ["unresolved"], deleted: [], tokenData: next)
 
         let result = hashRepository.commitForegroundPhotoJournalWindow(
@@ -283,7 +283,7 @@ final class PhotoChangeCursorLockstepTests: XCTestCase {
     func testForegroundWindowReportsMovedCursorWithoutWriting() {
         establishInventory([], token: next)
         execute("DELETE FROM foreground_photo_pending_assets;")
-        var window = ForegroundPhotoChangeBatch()
+        var window = PhotoChangeWindow()
         window.append(affected: ["new"], deleted: [], tokenData: Data([0xA2]))
 
         let result = hashRepository.commitForegroundPhotoJournalWindow(
@@ -297,7 +297,7 @@ final class PhotoChangeCursorLockstepTests: XCTestCase {
     }
 
     func testWindowRangeSplitsInsertedFromUpdated() {
-        var window = ForegroundPhotoChangeBatch()
+        var window = PhotoChangeWindow()
         window.append(affected: ["inserted", "updated"], updated: ["updated"], deleted: [], tokenData: start)
         window.append(affected: [], deleted: ["deleted"], tokenData: next)
 
@@ -306,6 +306,33 @@ final class PhotoChangeCursorLockstepTests: XCTestCase {
         XCTAssertEqual(range.insertedIdentifiers, ["inserted"])
         XCTAssertEqual(range.updatedIdentifiers, ["updated"])
         XCTAssertEqual(range.deletedIdentifiers, ["deleted"])
+    }
+
+    /// PhotoKit cannot resolve an asset that a later change deleted. The window
+    /// must still commit, or the extension could never get past the update.
+    func testUpdateSupersededByDeletionCommitsWithoutVersionEvidence() {
+        establishInventory(["gone"], token: start)
+        background.saveChangeToken(start)
+        execute("INSERT INTO background_upload_queue (asset_id, enqueued_at) VALUES ('gone', 0);")
+        var window = PhotoChangeWindow()
+        window.append(affected: ["gone", "new"], updated: ["gone"], deleted: [], tokenData: Data([0xA2]))
+        window.append(affected: [], deleted: ["gone"], tokenData: next)
+        let range = window.journalRange(states: ["new": state("new")])
+
+        let result = background.commitPersistentChange(
+            insertedAssetIds: range.insertedIdentifiers,
+            updatedAssetIds: range.updatedIdentifiers,
+            deletedAssetIds: range.deletedIdentifiers,
+            assetStates: range.states,
+            expectedTokenData: start, tokenData: next,
+            allowsForegroundLockstep: true
+        )
+
+        XCTAssertEqual(result.summary?.advancedForegroundCursor, true)
+        XCTAssertEqual(background.loadChangeToken(), next)
+        XCTAssertEqual(ids("SELECT asset_id FROM background_upload_queue;"), ["new"])
+        XCTAssertEqual(ids("SELECT asset_id FROM local_photo_assets;"), ["new"])
+        XCTAssertTrue(window.requiresFlushBefore(adding: ["gone"]))
     }
 
     // MARK: - Realignment

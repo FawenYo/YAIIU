@@ -268,6 +268,9 @@ enum L10n {
         static var processingPreparing: String { "photoGrid.processing.preparing".localized }
         static var processingSyncingServer: String { "photoGrid.processing.syncingServer".localized }
         static var processingReadingPhotoLibrary: String { "photoGrid.processing.readingPhotoLibrary".localized }
+        static func processingReadingChanges(_ count: Int) -> String {
+            return "photoGrid.processing.readingChanges".localized(with: count)
+        }
         static var processingPreparingComparison: String { "photoGrid.processing.preparingComparison".localized }
         static var processingTitle: String { "photoGrid.processing.title".localized }
         static var processingWaitingDetail: String { "photoGrid.processing.waitingDetail".localized }

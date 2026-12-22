@@ -1040,7 +1040,7 @@ final class ServerAssetRepositoryTests: XCTestCase {
     }
 
     func testForegroundJournalBatchCoalescesRepeatedUpdatesAndUsesLastToken() throws {
-        var batch = ForegroundPhotoChangeBatch()
+        var batch = PhotoChangeWindow()
         batch.append(affected: ["photo-a"], deleted: [], tokenData: Data([1]))
         batch.append(affected: ["photo-a", "photo-b"], deleted: [], tokenData: Data([2]))
         batch.append(affected: ["photo-b"], deleted: [], tokenData: Data([3]))
@@ -1080,9 +1080,10 @@ final class ServerAssetRepositoryTests: XCTestCase {
         XCTAssertEqual(hashRepository.loadForegroundPhotoToken(), Data([3]))
     }
 
-    func testForegroundJournalCoalescesMoreThanOld128BatchLimit() throws {
-        var batch = ForegroundPhotoChangeBatch()
-        for i in 0..<2048 {
+    func testForegroundJournalCoalescesRepeatedUpdatesUpToTheBatchLimit() throws {
+        var batch = PhotoChangeWindow()
+        let updateCount = PhotoChangeWindow.maxChangeBatches - 2
+        for i in 0..<updateCount {
             // Metadata/iCloud updates for the same assets should not
             // repeatedly fetch expensive PhotoKit resource metadata.
             batch.append(
@@ -1092,30 +1093,29 @@ final class ServerAssetRepositoryTests: XCTestCase {
             )
         }
         XCTAssertFalse(batch.shouldFlush)
-        XCTAssertEqual(batch.changeCount, 2048)
+        XCTAssertEqual(batch.changeCount, updateCount)
         XCTAssertEqual(batch.affectedIdentifiers.count, 40)
-        XCTAssertEqual(batch.tokenData, Data([255]))
+        XCTAssertEqual(batch.tokenData, Data([UInt8(truncatingIfNeeded: updateCount - 1)]))
         // Unrelated deletes stay coalesced. Reinsert after a delete still
         // creates a checkpoint barrier so an old receipt is not reused.
-        XCTAssertFalse(batch.requiresFlushBefore(adding: [], deleting: ["unrelated"]))
         batch.append(affected: [], deleted: ["unrelated"], tokenData: Data([253]))
         XCTAssertFalse(batch.shouldFlush) // Unrelated deletion no longer triggers a flush.
-        XCTAssertTrue(batch.requiresFlushBefore(adding: ["unrelated"], deleting: []))
+        XCTAssertTrue(batch.requiresFlushBefore(adding: ["unrelated"]))
         XCTAssertEqual(try batch.serializedTokenData(), Data([253]))
     }
 
     func testForegroundJournalBatchFlushesEvenWhenOnlyJobEventsOccur() throws {
-        var batch = ForegroundPhotoChangeBatch()
-        for i in 0..<ForegroundPhotoChangeBatch.maxChangeBatches {
+        var batch = PhotoChangeWindow()
+        for i in 0..<PhotoChangeWindow.maxChangeBatches {
             batch.append(affected: [], deleted: [], tokenData: Data([UInt8(truncatingIfNeeded: i)]))
         }
         XCTAssertTrue(batch.shouldFlush)
         XCTAssertTrue(batch.affectedIdentifiers.isEmpty)
         XCTAssertTrue(batch.deletedIdentifiers.isEmpty)
-        XCTAssertEqual(batch.changeCount, ForegroundPhotoChangeBatch.maxChangeBatches)
+        XCTAssertEqual(batch.changeCount, PhotoChangeWindow.maxChangeBatches)
         XCTAssertEqual(
             try batch.serializedTokenData(),
-            Data([UInt8(truncatingIfNeeded: ForegroundPhotoChangeBatch.maxChangeBatches - 1)])
+            Data([UInt8(truncatingIfNeeded: PhotoChangeWindow.maxChangeBatches - 1)])
         )
 
         XCTAssertTrue(hashRepository.applyForegroundPhotoChanges(
@@ -1127,7 +1127,7 @@ final class ServerAssetRepositoryTests: XCTestCase {
         ))
         XCTAssertEqual(
             hashRepository.loadForegroundPhotoToken(),
-            Data([UInt8(truncatingIfNeeded: ForegroundPhotoChangeBatch.maxChangeBatches - 1)])
+            Data([UInt8(truncatingIfNeeded: PhotoChangeWindow.maxChangeBatches - 1)])
         )
         XCTAssertTrue(hashRepository.getPendingForegroundPhotoIdentifiers().isEmpty)
         batch.reset()
@@ -1146,7 +1146,7 @@ final class ServerAssetRepositoryTests: XCTestCase {
             localIdentifier: "same-local-id", resourceType: "jpeg",
             filename: "old.jpg", immichId: "old-remote"
         )
-        var window = ForegroundPhotoChangeBatch()
+        var window = PhotoChangeWindow()
         window.append(affected: ["same-local-id"], deleted: [], tokenData: Data([10]))
         XCTAssertTrue(hashRepository.applyForegroundPhotoChanges(
             snapshots: [PhotoAssetSnapshot(
@@ -1157,7 +1157,6 @@ final class ServerAssetRepositoryTests: XCTestCase {
             tokenData: window.tokenData!, bootstrap: false
         ))
         XCTAssertTrue(uploadRepository.isAnyResourceUploaded(localIdentifier: "same-local-id"))
-        XCTAssertTrue(window.requiresFlushBefore(adding: [], deleting: ["same-local-id"]))
 
         window.reset()
         window.append(affected: [], deleted: ["same-local-id"], tokenData: Data([11]))
@@ -1185,42 +1184,34 @@ final class ServerAssetRepositoryTests: XCTestCase {
     }
 
     func testForegroundJournalBatchBoundsUniqueAssetCountAndKeepsDeletionBarrier() {
-        var batch = ForegroundPhotoChangeBatch()
-        for i in 0..<ForegroundPhotoChangeBatch.maxChangedIdentifiers {
+        var batch = PhotoChangeWindow()
+        for i in 0..<PhotoChangeWindow.maxChangedIdentifiers {
             batch.append(affected: ["id-\(i)"], deleted: [], tokenData: Data([2]))
         }
         XCTAssertTrue(batch.shouldFlush)
-        XCTAssertEqual(batch.affectedIdentifiers.count, ForegroundPhotoChangeBatch.maxChangedIdentifiers)
-        XCTAssertTrue(batch.requiresFlushBefore(adding: [], deleting: ["id-1"]))
-        XCTAssertFalse(batch.requiresFlushBefore(adding: [], deleting: []))
-        XCTAssertFalse(batch.requiresFlushBefore(adding: [], deleting: ["unrelated-id"]))
+        XCTAssertEqual(batch.affectedIdentifiers.count, PhotoChangeWindow.maxChangedIdentifiers)
 
         batch.reset()
         batch.append(affected: ["reinserted"], deleted: [], tokenData: Data([3]))
-        XCTAssertTrue(batch.requiresFlushBefore(adding: [], deleting: ["reinserted"]))
-        // The caller must commit the first window before processing a delete.
-        batch.reset()
+        // Deletion supersedes the pending update without a separate commit.
         batch.append(affected: [], deleted: ["reinserted"], tokenData: Data([4]))
         XCTAssertTrue(batch.deletedIdentifiers.contains("reinserted"))
         XCTAssertFalse(batch.affectedIdentifiers.contains("reinserted"))
-        XCTAssertTrue(batch.requiresFlushBefore(adding: ["reinserted"], deleting: []))
-        XCTAssertFalse(batch.requiresFlushBefore(adding: ["unrelated"], deleting: []))
+        XCTAssertTrue(batch.requiresFlushBefore(adding: ["reinserted"]))
+        XCTAssertFalse(batch.requiresFlushBefore(adding: ["unrelated"]))
     }
 
     func testForegroundJournalCoalescesUnrelatedDeletesAndStillOrdersReinsertion() throws {
-        var batch = ForegroundPhotoChangeBatch()
+        var batch = PhotoChangeWindow()
         batch.append(affected: ["updated"], deleted: [], tokenData: Data([1]))
-        XCTAssertFalse(batch.requiresFlushBefore(adding: [], deleting: ["other"]))
         batch.append(affected: [], deleted: ["other"], tokenData: Data([2]))
         XCTAssertEqual(batch.affectedIdentifiers, Set(["updated"]))
         XCTAssertEqual(batch.deletedIdentifiers, Set(["other"]))
         XCTAssertEqual(try batch.serializedTokenData(), Data([2]))
         XCTAssertFalse(batch.shouldFlush)
 
-        // Deleting the previously updated ID must commit its old version first.
-        XCTAssertTrue(batch.requiresFlushBefore(adding: [], deleting: ["updated"]))
         // Re-inserting the deleted ID must commit the deletion first.
-        XCTAssertTrue(batch.requiresFlushBefore(adding: ["other"], deleting: []))
+        XCTAssertTrue(batch.requiresFlushBefore(adding: ["other"]))
         // An empty batch still advances to the latest cursor without work.
         batch.append(affected: [], deleted: [], tokenData: Data([3]))
         XCTAssertEqual(try batch.serializedTokenData(), Data([3]))
