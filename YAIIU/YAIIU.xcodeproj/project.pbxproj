@@ -76,6 +76,7 @@
 		DB00000B0000000000000001 /* FavoriteRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB00000C0000000000000001 /* FavoriteRepository.swift */; };
 		NR0000010000000000000001 /* NetworkReachability.swift in Sources */ = {isa = PBXBuildFile; fileRef = NR0000020000000000000001 /* NetworkReachability.swift */; };
 		CI0000010000000000000001 /* CloudIdSyncService.swift in Sources */ = {isa = PBXBuildFile; fileRef = CI0000020000000000000001 /* CloudIdSyncService.swift */; };
+		BJ0000010000000000000001 /* BackgroundJournalCatchUp.swift in Sources */ = {isa = PBXBuildFile; fileRef = BJ0000020000000000000001 /* BackgroundJournalCatchUp.swift */; };
 		LS0000010000000000000001 /* LanguageSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = LS0000020000000000000001 /* LanguageSettingsView.swift */; };
 		TS0000010000000000000001 /* SyncStreamParserTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = TS0000030000000000000001 /* SyncStreamParserTests.swift */; };
 		PJ0000040000000000000001 /* PhotoChangeCursorLockstepTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = PJ0000050000000000000001 /* PhotoChangeCursorLockstepTests.swift */; };
@@ -193,6 +194,7 @@
 		NR0000020000000000000001 /* NetworkReachability.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkReachability.swift; sourceTree = "<group>"; };
 		BI0000020000000000000001 /* BuildInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BuildInfo.swift; sourceTree = "<group>"; };
 		CI0000020000000000000001 /* CloudIdSyncService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudIdSyncService.swift; sourceTree = "<group>"; };
+		BJ0000020000000000000001 /* BackgroundJournalCatchUp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundJournalCatchUp.swift; sourceTree = "<group>"; };
 		LS0000020000000000000001 /* LanguageSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LanguageSettingsView.swift; sourceTree = "<group>"; };
 		L10000010000000000000001 /* ja */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ja; path = ja.lproj/Localizable.strings; sourceTree = "<group>"; };
 		L10000020000000000000001 /* ko */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ko; path = ko.lproj/Localizable.strings; sourceTree = "<group>"; };
@@ -331,6 +333,7 @@
 				AS0000020000000000000001 /* AlbumSyncService.swift */,
 				LP0000020000000000000001 /* LivePhotoLinkService.swift */,
 				CI0000020000000000000001 /* CloudIdSyncService.swift */,
+				BJ0000020000000000000001 /* BackgroundJournalCatchUp.swift */,
 				A15000020000000000000001 /* CompositeInputStream.swift */,
 				2A00000E0000000000000001 /* ImmichAPIService.swift */,
 				NR0000020000000000000001 /* NetworkReachability.swift */,
@@ -662,6 +665,7 @@
 				2A00004E0000000000000001 /* LogViewerView.swift in Sources */,
 				BI0000010000000000000001 /* BuildInfo.swift in Sources */,
 				CI0000010000000000000001 /* CloudIdSyncService.swift in Sources */,
+				BJ0000010000000000000001 /* BackgroundJournalCatchUp.swift in Sources */,
 				LS0000010000000000000001 /* LanguageSettingsView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

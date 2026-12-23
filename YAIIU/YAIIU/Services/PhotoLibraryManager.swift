@@ -1009,14 +1009,39 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
         }
     }
 
+    /// Replays the journal from a background task and returns whether it reached
+    /// the end. Committed windows survive a stop. States that need a full library
+    /// scan, which cannot be interrupted, are left to the next foreground pass.
+    /// Call while holding ServerAssetVerificationGate.
+    func catchUpPhotoJournal(stopRequested: @escaping () -> Bool) -> Bool {
+        Self.foregroundChangeQueue.sync {
+            let db = DatabaseManager.shared
+            guard !stopRequested(),
+                  PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized,
+                  let foregroundToken = db.loadForegroundPhotoToken(),
+                  db.isLocalPhotoInventoryReady() else { return false }
+            if let backgroundToken = db.loadBackgroundPhotoToken(), backgroundToken != foregroundToken {
+                logDebug("Background catch-up skipped: cursors need realignment in the foreground", category: .hash)
+                return false
+            }
+            let result = prepareForegroundPhotoWorkLocked(allowRealign: false, stopRequested: stopRequested)
+            publishForegroundChangesRead(0)
+            if case .incremental = result { return true }
+            return false
+        }
+    }
+
     /// Bounds restarts when the extension keeps advancing the shared cursor
     /// while this replay runs; it applies the foreground effects itself then.
     private static let maxCursorMoveRestarts = 3
 
     private func prepareForegroundPhotoWorkLocked(
         allowRealign: Bool = true,
-        cursorMoveRestarts: Int = 0
+        cursorMoveRestarts: Int = 0,
+        stopRequested: (() -> Bool)? = nil
     ) -> ForegroundPhotoWork {
+            // Only a background task passes `stopRequested`.
+            let isBackgroundCatchUp = stopRequested != nil
             let authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
             guard authorization == .authorized || authorization == .limited else {
                 return .unavailable
@@ -1044,6 +1069,7 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
             guard let token = try? NSKeyedUnarchiver.unarchivedObject(
                 ofClass: PHPersistentChangeToken.self, from: tokenData
             ) else {
+                guard !isBackgroundCatchUp else { return .unavailable }
                 // A corrupt existing cursor may hide offline content edits:
                 // rebuild version evidence rather than silently trusting it.
                 logWarning("Foreground PhotoKit checkpoint unreadable; validating all versions", category: .hash)
@@ -1232,16 +1258,24 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
                         }
                         logDebug("Foreground PhotoKit cursor advanced by extension; restarting replay", category: .hash)
                         return prepareForegroundPhotoWorkLocked(
-                            allowRealign: false, cursorMoveRestarts: cursorMoveRestarts + 1
+                            allowRealign: false,
+                            cursorMoveRestarts: cursorMoveRestarts + 1,
+                            stopRequested: stopRequested
                         )
                     case .failed:
+                        guard !isBackgroundCatchUp else { return .unavailable }
                         _ = db.invalidateLocalPhotoInventory()
                         return .fallbackSnapshot(allAssetSnapshots(includingHidden: true))
                     }
                 }
 
                 var changeIterator = changes.makeIterator()
+                var stopped = false
                 while true {
+                    if stopRequested?() == true {
+                        stopped = true
+                        break
+                    }
                     let iterateStartedAt = CFAbsoluteTimeGetCurrent()
                     let nextChange = changeIterator.next()
                     totalJournalIterateElapsed += CFAbsoluteTimeGetCurrent() - iterateStartedAt
@@ -1314,6 +1348,7 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
                         category: .hash
                     )
                 }
+                if stopped { return .unavailable }
                 // Version backfill runs on the serialized queue after this replay.
                 let pendingStartedAt = Date()
                 let pendingIdentifiers = visibleForegroundPendingIdentifiers()
@@ -1334,10 +1369,12 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
                 where error.domain == PHPhotosErrorDomain &&
                     (error.code == PHPhotosError.persistentChangeTokenExpired.rawValue ||
                      error.code == PHPhotosError.persistentChangeDetailsUnavailable.rawValue) {
+                guard !isBackgroundCatchUp else { return .unavailable }
                 logWarning("Foreground PhotoKit history expired; rebuilding version evidence", category: .hash)
                 return rebuildExpiredForegroundPhotoHistory()
             } catch {
                 logWarning("Foreground PhotoKit delta unavailable: \(error.localizedDescription)", category: .hash)
+                guard !isBackgroundCatchUp else { return .unavailable }
                 _ = db.invalidateLocalPhotoInventory()
                 return .fallbackSnapshot(allAssetSnapshots(includingHidden: true))
             }

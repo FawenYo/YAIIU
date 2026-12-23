@@ -2,12 +2,14 @@ import SwiftUI
 
 @main
 struct YAIIUApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var settingsManager = SettingsManager()
     @StateObject private var uploadManager = UploadManager()
     @StateObject private var migrationManager = MigrationManager()
     
     init() {
         TemporaryFileCleanup.purgeStaleFiles()
+        BackgroundJournalCatchUp.register()
     }
     
     var body: some Scene {
@@ -19,6 +21,9 @@ struct YAIIUApp: App {
                 .task {
                     await migrationManager.performMigrationIfNeeded(settingsManager: settingsManager)
                 }
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .background { BackgroundJournalCatchUp.schedule() }
         }
     }
 }
