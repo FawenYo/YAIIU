@@ -1253,6 +1253,7 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
                         return nil
                     case .cursorMoved:
                         guard cursorMoveRestarts < Self.maxCursorMoveRestarts else {
+                            guard !isBackgroundCatchUp else { return .unavailable }
                             logDebug("Foreground PhotoKit cursor keeps moving; leaving the journal tail to the extension, which applies foreground effects in lockstep", category: .hash)
                             return .incremental(visibleForegroundPendingIdentifiers())
                         }
@@ -1349,6 +1350,9 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
                     )
                 }
                 if stopped { return .unavailable }
+                // Reconciling the pending backlog cannot be interrupted, and a
+                // background task has no use for the identifiers.
+                guard !isBackgroundCatchUp else { return .incremental([]) }
                 // Version backfill runs on the serialized queue after this replay.
                 let pendingStartedAt = Date()
                 let pendingIdentifiers = visibleForegroundPendingIdentifiers()
