@@ -5,14 +5,17 @@ final class ServerAddressTests: XCTestCase {
     func testPublicHostDefaultsToHTTPS() {
         XCTAssertEqual(ServerAddress.normalized(" photos.example.com/ "), "https://photos.example.com")
         XCTAssertEqual(ServerAddress.normalized("example.com/immich//"), "https://example.com/immich")
+        XCTAssertEqual(ServerAddress.normalized("photos.example.com:2283"), "https://photos.example.com:2283")
     }
 
-    func testLocalAddressesAndExplicitPortsDefaultToHTTP() {
+    func testLocalAddressesDefaultToHTTP() {
         XCTAssertEqual(ServerAddress.normalized("192.168.1.5"), "http://192.168.1.5")
         XCTAssertEqual(ServerAddress.normalized("nas"), "http://nas")
         XCTAssertEqual(ServerAddress.normalized("immich.LOCAL"), "http://immich.LOCAL")
-        XCTAssertEqual(ServerAddress.normalized("photos.example.com:2283"), "http://photos.example.com:2283")
+        XCTAssertEqual(ServerAddress.normalized("192.168.1.5:2283"), "http://192.168.1.5:2283")
+        XCTAssertEqual(ServerAddress.normalized("nas:2283"), "http://nas:2283")
         XCTAssertEqual(ServerAddress.normalized("[fd00::1]"), "http://[fd00::1]")
+        XCTAssertEqual(ServerAddress.normalized("[fd00::1]:2283"), "http://[fd00::1]:2283")
     }
 
     func testTypedSchemeIsKept() {
