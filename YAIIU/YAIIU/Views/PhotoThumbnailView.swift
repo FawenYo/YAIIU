@@ -300,15 +300,43 @@ struct PhotoThumbnailView: View {
         }
     }
     
-    /// Backed-up photos are the normal case and stay quiet; only a failed check
-    /// adds color. No per-cell spinner: it was measurable main-thread work.
+    /// No per-cell spinner while checking: it was measurable main-thread work.
     private var syncStatusBadge: some View {
-        Image(systemName: syncStatus.symbolName)
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(syncStatus == .error ? Color.yellow : Color.white)
-            .overlayGlyphShadow()
-            .padding(6)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+        ZStack {
+            Circle()
+                .fill(Color.white)
+                .frame(width: 22, height: 22)
+            
+            switch syncStatus {
+            case .pending:
+                Image(systemName: "cloud")
+                    .font(.system(size: 12))
+                    .foregroundColor(.gray)
+            
+            case .processing, .checking:
+                Image(systemName: "cloud")
+                    .font(.system(size: 12))
+                    .foregroundColor(.blue)
+            
+            case .notUploaded:
+                Image(systemName: "icloud.and.arrow.up")
+                    .font(.system(size: 11))
+                    .foregroundColor(.orange)
+            
+            case .uploaded:
+                Image(systemName: "checkmark.icloud.fill")
+                    .font(.system(size: 13))
+                    .foregroundColor(.green)
+            
+            case .error:
+                Image(systemName: "exclamationmark.icloud")
+                    .font(.system(size: 12))
+                    .foregroundColor(.red)
+            }
+        }
+        .shadow(color: .black.opacity(0.2), radius: 1, x: 0, y: 1)
+        .padding(4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
     }
     
     /// Returns the thumbnail image view with optional matched geometry effect
