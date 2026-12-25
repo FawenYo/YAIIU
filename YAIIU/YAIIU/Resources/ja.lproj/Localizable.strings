@@ -11,7 +11,7 @@
 // MARK: - Login View
 "login.title" = "YAIIU";
 "login.subtitle" = "写真をImmichサーバーにアップロード";
-"login.serverURL" = "サーバーURL（外部）";
+"login.serverURL" = "サーバーURL";
 "login.serverURL.placeholder" = "例: https://immich.example.com";
 "login.internalServerURL" = "内部サーバーURL";
 "login.internalServerURL.placeholder" = "例: http://192.168.1.100:2283";
@@ -25,12 +25,8 @@
 "login.apiKey.placeholder" = "APIキーを入力";
 "login.button" = "ログイン";
 "login.button.connecting" = "接続中...";
-"login.error.title" = "接続エラー";
 "login.error.invalidApiKey" = "APIキーを検証できません。APIキーが正しいか確認してください";
-"login.error.connectionFailed" = "サーバーに接続できません: %@";
-"login.error.ok" = "OK";
-"login.backgroundUploadNote.title" = "💡 iOS 26.1以降のバックグラウンドアップロードについて";
-"login.backgroundUploadNote.message" = "iOS 26.1以降でバックグラウンドアップロード機能を使用するには、immich-proxyを別途デプロイする必要があります。";
+"login.backgroundUploadNote.message" = "iOS 26.1以降でバックグラウンドアップロードを使うには、サーバーにimmich-proxyが必要です。";
 "login.backgroundUploadNote.learnMore" = "詳細";
 "login.backgroundUploadNote.link" = "https://github.com/FawenYo/YAIIU/blob/main/immich-proxy/README.md";
 "login.reLoginNotice.title" = "再ログインが必要です";
@@ -52,7 +48,6 @@
 "settings.edit" = "編集";
 "settings.save" = "保存";
 "settings.cancel" = "キャンセル";
-"settings.apiKey" = "APIキー";
 "settings.internalNetworkSettings" = "内部ネットワーク設定";
 "settings.wifiSSID" = "WiFiネットワーク名";
 "settings.wifiSSID.placeholder" = "例: HomeWiFi";
@@ -82,7 +77,7 @@
 "settings.exportDatabase" = "データベースをエクスポート";
 "settings.logout" = "ログアウト";
 "settings.logout.confirm.title" = "ログアウトの確認";
-"settings.logout.confirm.message" = "ログアウトしてもよろしいですか？";
+"settings.logout.confirm.message" = "バックグラウンドアップロードは停止します。このデバイスとサーバー上の写真には影響しません。";
 "settings.logout.cancel" = "キャンセル";
 "settings.logs" = "ログ";
 "settings.logCount" = "ログエントリ数";
@@ -155,11 +150,8 @@
 "uploadProgress.empty.title" = "アップロード中の項目はありません";
 "uploadProgress.empty.message" = "写真を選択してアップロードをタップして開始";
 "uploadProgress.empty.success" = "%d件のアップロードが完了しました";
-"uploadProgress.overall" = "アップロード進捗";
 "uploadProgress.uploading" = "アップロード中...";
 "uploadProgress.paused" = "一時停止中";
-"uploadProgress.files" = "(%d/%dファイル)";
-"uploadProgress.fileCount" = "%dファイル";
 "uploadProgress.video" = "動画";
 
 // MARK: - Upload Item Status
@@ -202,7 +194,7 @@
 "import.result.importedRecords" = "インポート成功:";
 "import.result.alreadyOnServer" = "サーバーに既存:";
 "import.result.skippedRecords" = "スキップしたレコード:";
-"import.result.tip" = "💡 サーバー上に既にある写真/動画は再アップロードされません";
+"import.result.tip" = "サーバーにある項目は再度アップロードされません。";
 "import.alert.ok" = "OK";
 "import.alert.importFailed" = "インポート失敗";
 
@@ -251,8 +243,6 @@
 "initialSetup.completedDescription" = "サーバーデータが正常に同期されました";
 "initialSetup.failed" = "同期失敗";
 "initialSetup.failedDescription" = "同期中にエラーが発生しました";
-"initialSetup.syncedAssets" = "同期済みアセット";
-"initialSetup.continue" = "続行";
 "initialSetup.retry" = "再試行";
 "initialSetup.skip" = "後で";
 "initialSetup.fetchedAssets" = "%d件のアセットを取得";
@@ -300,3 +290,60 @@
 "language.de" = "Deutsch";
 "language.fr" = "Français";
 "language.system" = "システム設定に従う";
+
+// MARK: - Friendly Errors
+"errors.offline" = "オフラインです。インターネット接続を確認してもう一度お試しください。";
+"errors.hostNotFound" = "サーバーが見つかりません。アドレスに誤りがないか確認してください。";
+"errors.unreachable" = "サーバーが応答しません。サーバーが起動していて、このネットワークから接続できるか確認してください。";
+"errors.certificate" = "安全な接続を確立できません。サーバーのHTTPS証明書を確認してください。";
+"errors.invalidAddress" = "有効なサーバーアドレスではありません。";
+"errors.notImmich" = "このアドレスにImmichサーバーが見つかりません。";
+"errors.credentials" = "メールアドレスまたはパスワードが正しくありません。";
+"errors.sessionExpired" = "セッションの有効期限が切れました。ログアウトして再度ログインしてください。";
+"errors.fileTooLarge" = "ファイルがサーバーのアップロード上限を超えています。";
+"errors.server" = "サーバーで問題が発生しました（エラー %d）。";
+
+// MARK: - Sync Status
+"syncStatus.pending" = "未確認";
+"syncStatus.checking" = "確認中";
+"syncStatus.notUploaded" = "未アップロード";
+"syncStatus.uploaded" = "アップロード済み";
+"syncStatus.error" = "確認できませんでした";
+
+// MARK: - Shared Additions
+"login.showPassword" = "パスワードを表示";
+"login.hidePassword" = "パスワードを隠す";
+"onboarding.step" = "ステップ%d/%d";
+"photoGrid.selectItems" = "項目を選択";
+"photoGrid.selectedCount" = "%d件選択中";
+"photoGrid.filter.button" = "フィルタ";
+"photoGrid.filter.clear" = "フィルタを解除";
+"photoGrid.notUploadedCount" = "未アップロード %d件";
+"photoGrid.uploadAll" = "すべてアップロード (%d)";
+"photoGrid.empty.library.title" = "写真またはビデオがありません";
+"photoGrid.empty.library.message" = "このデバイスの写真とビデオがここに表示されます。";
+"photoGrid.empty.notUploaded.title" = "すべてバックアップ済み";
+"photoGrid.empty.notUploaded.message" = "写真とビデオはすべてImmichサーバーにあります。";
+"photoGrid.empty.favorites.title" = "お気に入りがありません";
+"photoGrid.empty.favorites.message" = "「写真」アプリでお気に入りに追加した項目がここに表示されます。";
+"photoGrid.empty.album.title" = "このアルバムは空です";
+"photoGrid.item.photo" = "写真";
+"photoGrid.item.video" = "ビデオ";
+"photoGrid.item.favorite" = "お気に入り";
+"uploadProgress.count" = "%d/%d件";
+"uploadProgress.failedCount" = "%d件をアップロードできませんでした";
+"uploadProgress.retry" = "再試行";
+"uploadProgress.clear" = "キューを消去";
+"uploadProgress.clear.message" = "写真はこのデバイスに残ります。いつでも再度アップロードできます。";
+"uploadProgress.more" = "その他";
+"settings.advanced" = "詳細";
+"photoDetail.close" = "閉じる";
+"photoDetail.info" = "情報";
+"photoDetail.next" = "次へ";
+"photoDetail.previous" = "前へ";
+"photoDetail.play" = "再生";
+"photoDetail.pause" = "一時停止";
+"photoDetail.skipBack" = "5秒戻る";
+"photoDetail.skipForward" = "5秒進む";
+"photoDetail.speed" = "再生速度";
+"photoDetail.position" = "再生位置";

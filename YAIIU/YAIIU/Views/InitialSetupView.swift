@@ -6,7 +6,6 @@ struct InitialSetupView: View {
     @State private var syncState: SyncState = .idle
     @State private var syncProgressText: String = ""
     @State private var syncedAssetCount: Int = 0
-    @State private var syncResult: SyncResult?
     @State private var errorMessage: String?
     
     enum SyncState {
@@ -17,60 +16,55 @@ struct InitialSetupView: View {
     }
     
     var body: some View {
-        VStack(spacing: 32) {
-            Spacer()
-            
-            iconSection
-            titleSection
-            
-            Spacer()
-            
-            contentSection
-            
-            Spacer()
-            
-            actionSection
+        SetupScreen(
+            step: 1,
+            symbol: symbolName,
+            symbolColor: symbolColor,
+            title: titleText,
+            message: subtitleText
+        ) {
+            if syncState == .idle || syncState == .syncing {
+                ProgressView()
+                    .controlSize(.large)
+            }
+        } actions: {
+            if syncState == .failed {
+                PrimaryButton(title: L10n.InitialSetup.retry, action: startInitialSync)
+                Button(L10n.InitialSetup.skip, action: skipInitialSync)
+                    .frame(minHeight: 44)
+            }
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 40)
+        .animation(.default, value: syncState)
+        .sensoryFeedback(trigger: syncState) { _, state in
+            switch state {
+            case .completed: return .success
+            case .failed: return .error
+            case .idle, .syncing: return nil
+            }
+        }
         .onAppear {
             startInitialSync()
         }
     }
-    
-    // MARK: - View Components
-    
-    private var iconSection: some View {
-        Group {
-            switch syncState {
-            case .idle, .syncing:
-                SyncingIconView(isAnimating: syncState == .syncing)
-            case .completed:
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 80))
-                    .foregroundColor(.green)
-            case .failed:
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 80))
-                    .foregroundColor(.orange)
-            }
+
+    // MARK: - Content
+
+    private var symbolName: String {
+        switch syncState {
+        case .idle, .syncing: return "arrow.clockwise.icloud"
+        case .completed: return "checkmark.circle.fill"
+        case .failed: return "exclamationmark.triangle.fill"
         }
     }
-    
-    private var titleSection: some View {
-        VStack(spacing: 12) {
-            Text(titleText)
-                .font(.title)
-                .fontWeight(.bold)
-                .multilineTextAlignment(.center)
-            
-            Text(subtitleText)
-                .font(.body)
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
+
+    private var symbolColor: Color {
+        switch syncState {
+        case .idle, .syncing: return .accentColor
+        case .completed: return .green
+        case .failed: return .orange
         }
     }
-    
+
     private var titleText: String {
         switch syncState {
         case .idle:
@@ -91,87 +85,11 @@ struct InitialSetupView: View {
         case .syncing:
             return syncProgressText.isEmpty ? L10n.InitialSetup.syncingDescription : syncProgressText
         case .completed:
-            return L10n.InitialSetup.completedDescription
+            return syncedAssetCount > 0
+                ? L10n.InitialSetup.fetchedAssets(syncedAssetCount)
+                : L10n.InitialSetup.completedDescription
         case .failed:
             return errorMessage ?? L10n.InitialSetup.failedDescription
-        }
-    }
-    
-    private var contentSection: some View {
-        VStack(spacing: 16) {
-            if syncState == .syncing {
-                VStack(spacing: 12) {
-                    ProgressView()
-                        .scaleEffect(1.2)
-                    
-                    if syncedAssetCount > 0 {
-                        Text(L10n.InitialSetup.fetchedAssets(syncedAssetCount))
-                            .font(.headline)
-                            .foregroundColor(.primary)
-                            .padding(.top, 8)
-                    }
-                }
-                .padding()
-            }
-            
-            if let result = syncResult, syncState == .completed {
-                syncResultCard(result)
-            }
-        }
-    }
-    
-    private func syncResultCard(_ result: SyncResult) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(L10n.InitialSetup.syncedAssets)
-                    .foregroundColor(.secondary)
-                Spacer()
-                Text("\(result.totalAssets)")
-                    .fontWeight(.semibold)
-            }
-        }
-        .padding()
-        .background(Color(.systemGray6))
-        .cornerRadius(12)
-    }
-    
-    private var actionSection: some View {
-        VStack(spacing: 12) {
-            switch syncState {
-            case .idle, .syncing:
-                EmptyView()
-            case .completed:
-                Button {
-                    proceedToOnboarding()
-                } label: {
-                    Text(L10n.InitialSetup.continue_)
-                        .fontWeight(.semibold)
-                        .frame(maxWidth: .infinity)
-                        .padding()
-                        .background(Color.blue)
-                        .foregroundColor(.white)
-                        .cornerRadius(12)
-                }
-            case .failed:
-                Button {
-                    startInitialSync()
-                } label: {
-                    Text(L10n.InitialSetup.retry)
-                        .fontWeight(.semibold)
-                        .frame(maxWidth: .infinity)
-                        .padding()
-                        .background(Color.blue)
-                        .foregroundColor(.white)
-                        .cornerRadius(12)
-                }
-                
-                Button {
-                    skipInitialSync()
-                } label: {
-                    Text(L10n.InitialSetup.skip)
-                        .foregroundColor(.secondary)
-                }
-            }
         }
     }
     
@@ -194,12 +112,17 @@ struct InitialSetupView: View {
         ) { result in
             switch result {
             case .success(let syncResult):
-                self.syncResult = syncResult
+                self.syncedAssetCount = syncResult.totalAssets
                 self.syncState = .completed
                 logInfo("Initial setup sync completed: \(syncResult.totalAssets) assets", category: .sync)
+                Task { @MainActor in
+                    // Long enough to read the result; nothing here needs a decision.
+                    try? await Task.sleep(for: .seconds(1.2))
+                    proceedToOnboarding()
+                }
                 
             case .failure(let error):
-                self.errorMessage = error.localizedDescription
+                self.errorMessage = UserFacingError.message(for: error, context: .upload)
                 self.syncState = .failed
                 logError("Initial setup sync failed: \(error.localizedDescription)", category: .sync)
             }
@@ -241,34 +164,4 @@ struct InitialSetupView: View {
 #Preview {
     InitialSetupView()
         .environmentObject(SettingsManager())
-}
-
-// MARK: - Syncing Icon with Rotation Animation
-
-private struct SyncingIconView: View {
-    let isAnimating: Bool
-    @State private var rotation: Double = 0
-    
-    var body: some View {
-        Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
-            .font(.system(size: 80))
-            .foregroundColor(.blue)
-            .rotationEffect(.degrees(rotation))
-            .onAppear {
-                if isAnimating {
-                    startAnimation()
-                }
-            }
-            .onChange(of: isAnimating) { _, newValue in
-                if newValue {
-                    startAnimation()
-                }
-            }
-    }
-    
-    private func startAnimation() {
-        withAnimation(.linear(duration: 1.5).repeatForever(autoreverses: false)) {
-            rotation = 360
-        }
-    }
 }

@@ -23,25 +23,13 @@ struct PhotoPermissionView: View {
     }
 
     var body: some View {
-        VStack(spacing: 32) {
-            Spacer()
-
-            Image(systemName: hasFullAccess ? "checkmark.circle.fill" : "photo.on.rectangle.angled")
-                .font(.system(size: 80))
-                .foregroundColor(hasFullAccess ? .green : .blue)
-
-            VStack(spacing: 12) {
-                Text(L10n.PhotoPermission.title)
-                    .font(.title)
-                    .fontWeight(.bold)
-                    .multilineTextAlignment(.center)
-
-                Text(L10n.PhotoPermission.description)
-                    .font(.body)
-                    .foregroundColor(.secondary)
-                    .multilineTextAlignment(.center)
-            }
-
+        SetupScreen(
+            step: 2,
+            symbol: hasFullAccess ? "checkmark.circle.fill" : "photo.on.rectangle.angled",
+            symbolColor: hasFullAccess ? .green : .accentColor,
+            title: L10n.PhotoPermission.title,
+            message: L10n.PhotoPermission.description
+        ) {
             if needsUpgrade {
                 warningCard
             }
@@ -49,13 +37,16 @@ struct PhotoPermissionView: View {
             if hasFullAccess && backgroundUploadSupported {
                 backgroundUploadCard
             }
-
-            Spacer()
-
-            actionSection
+        } actions: {
+            if status == .notDetermined {
+                PrimaryButton(title: L10n.PhotoPermission.grantButton, isLoading: isRequesting, action: requestAccess)
+            } else {
+                PrimaryButton(title: L10n.PhotoPermission.continue_) {
+                    settingsManager.completePhotoPermission()
+                }
+            }
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 40)
+        .animation(.default, value: status)
         .onAppear {
             status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
             loadBackgroundUploadStatus()
@@ -69,17 +60,8 @@ struct PhotoPermissionView: View {
     private var backgroundUploadCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             Toggle(isOn: $backgroundUploadEnabled) {
-                HStack {
-                    Image(systemName: "arrow.up.circle.badge.clock")
-                        .foregroundColor(.blue)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(L10n.BackgroundUpload.title)
-                            .foregroundColor(.primary)
-                        Text(backgroundUploadEnabled ? L10n.BackgroundUpload.enabled : L10n.BackgroundUpload.disabled)
-                            .font(.caption)
-                            .foregroundColor(backgroundUploadEnabled ? .green : .secondary)
-                    }
-                }
+                Text(L10n.BackgroundUpload.title)
+                    .font(.headline)
             }
             .disabled(backgroundUploadLoading)
             .onChange(of: backgroundUploadEnabled) { _, newValue in
@@ -87,79 +69,24 @@ struct PhotoPermissionView: View {
             }
 
             Text(L10n.BackgroundUpload.description)
-                .font(.caption)
-                .foregroundColor(.secondary)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
 
-            if let error = backgroundUploadError {
-                HStack {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundColor(.red)
-                    Text(error)
-                        .font(.caption)
-                        .foregroundColor(.red)
-                }
+            if let backgroundUploadError {
+                InlineMessage(text: backgroundUploadError)
             }
         }
-        .padding()
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.systemGray6))
-        .cornerRadius(12)
+        .cardBackground()
     }
 
     private var warningCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundColor(.orange)
-                Text(L10n.PhotoPermission.limitedWarning)
-                    .font(.subheadline)
-                    .fontWeight(.semibold)
-            }
+            InlineMessage(text: L10n.PhotoPermission.limitedWarning, kind: .warning)
 
-            Button {
-                openSettings()
-            } label: {
-                HStack {
-                    Image(systemName: "gear")
-                    Text(L10n.PhotoPermission.openSettings)
-                }
-            }
+            Button(L10n.PhotoPermission.openSettings, action: openSettings)
+                .buttonStyle(.bordered)
         }
-        .padding()
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.systemGray6))
-        .cornerRadius(12)
-    }
-
-    private var actionSection: some View {
-        VStack(spacing: 12) {
-            if status == .notDetermined {
-                Button {
-                    requestAccess()
-                } label: {
-                    Text(L10n.PhotoPermission.grantButton)
-                        .fontWeight(.semibold)
-                        .frame(maxWidth: .infinity)
-                        .padding()
-                        .background(Color.blue)
-                        .foregroundColor(.white)
-                        .cornerRadius(12)
-                }
-                .disabled(isRequesting)
-            } else {
-                Button {
-                    settingsManager.completePhotoPermission()
-                } label: {
-                    Text(L10n.PhotoPermission.continue_)
-                        .fontWeight(.semibold)
-                        .frame(maxWidth: .infinity)
-                        .padding()
-                        .background(Color.blue)
-                        .foregroundColor(.white)
-                        .cornerRadius(12)
-                }
-            }
-        }
+        .cardBackground()
     }
 
     private func requestAccess() {

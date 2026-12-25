@@ -202,6 +202,11 @@ struct PhotoThumbnailView: View {
                 // Thumbnail Image
                 thumbnailImage
                 
+                // Lighten instead of tinting, so selected photos keep their colors.
+                if isSelected {
+                    Color.white.opacity(0.35)
+                }
+                
                 // Bottom-left badges: video duration and favorite indicator
                 VStack {
                     Spacer()
@@ -209,29 +214,22 @@ struct PhotoThumbnailView: View {
                         // Read from the asset: metadata-only PhotoKit changes (favorite
                         // toggles) rebind a fresh PHAsset without reloading the thumbnail.
                         if asset.mediaType == .video {
-                            HStack(spacing: 2) {
-                                Image(systemName: "play.fill")
-                                    .font(.caption2)
-                                Text(formatDuration(asset.duration))
-                                    .font(.caption2)
-                            }
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color.black.opacity(0.6))
-                            .cornerRadius(4)
+                            Text(formatDuration(asset.duration))
+                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(.white)
+                                .overlayGlyphShadow()
                         }
                         
                         if asset.isFavorite {
                             Image(systemName: "heart.fill")
-                                .font(.system(size: 16))
-                                .foregroundColor(.white)
-                                .shadow(color: .black.opacity(0.5), radius: 2, x: 0, y: 1)
+                                .font(.system(size: 13))
+                                .foregroundStyle(.white)
+                                .overlayGlyphShadow()
                         }
                         
                         Spacer()
                     }
-                    .padding(4)
+                    .padding(6)
                 }
                 
                 // RAW Badge
@@ -239,20 +237,16 @@ struct PhotoThumbnailView: View {
                     VStack {
                         HStack {
                             Text("RAW")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 2)
-                                .background(Color.orange)
-                                .cornerRadius(3)
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.white)
+                                .overlayGlyphShadow()
                             Spacer()
                         }
                         Spacer()
                     }
-                    .padding(4)
+                    .padding(6)
                 }
                 
-                // Sync Status Badge
                 syncStatusBadge
                 
                 // Selection Indicator
@@ -263,7 +257,7 @@ struct PhotoThumbnailView: View {
                             .frame(width: 24, height: 24)
                             .background(
                                 Circle()
-                                    .fill(isSelected ? Color.blue : Color.black.opacity(0.3))
+                                    .fill(isSelected ? Color.accentColor : Color.black.opacity(0.25))
                             )
                         
                         if isSelected {
@@ -273,12 +267,6 @@ struct PhotoThumbnailView: View {
                         }
                     }
                     .padding(6)
-                }
-                
-                // Selection Overlay
-                if isSelected {
-                    Rectangle()
-                        .fill(Color.blue.opacity(0.3))
                 }
             }
             // Constrain tap area to visible bounds (aspectRatio .fill may overflow)
@@ -312,54 +300,15 @@ struct PhotoThumbnailView: View {
         }
     }
     
-    @ViewBuilder
+    /// Backed-up photos are the normal case and stay quiet; only a failed check
+    /// adds color. No per-cell spinner: it was measurable main-thread work.
     private var syncStatusBadge: some View {
-        VStack {
-            Spacer()
-            HStack {
-                Spacer()
-                ZStack {
-                    Circle()
-                        .fill(Color.white)
-                        .frame(width: 22, height: 22)
-                    
-                    switch syncStatus {
-                    case .pending:
-                        Image(systemName: "cloud")
-                            .font(.system(size: 12))
-                            .foregroundColor(.gray)
-                    
-                    case .processing, .checking:
-                        ZStack {
-                            Image(systemName: "cloud")
-                                .font(.system(size: 12))
-                                .foregroundColor(.blue)
-                            
-                            ProgressView()
-                                .scaleEffect(0.5)
-                                .offset(y: 1)
-                        }
-                    
-                    case .notUploaded:
-                        Image(systemName: "icloud.and.arrow.up")
-                            .font(.system(size: 11))
-                            .foregroundColor(.orange)
-                    
-                    case .uploaded:
-                        Image(systemName: "checkmark.icloud.fill")
-                            .font(.system(size: 13))
-                            .foregroundColor(.green)
-                    
-                    case .error:
-                        Image(systemName: "exclamationmark.icloud")
-                            .font(.system(size: 12))
-                            .foregroundColor(.red)
-                    }
-                }
-                .shadow(color: .black.opacity(0.2), radius: 1, x: 0, y: 1)
-            }
-        }
-        .padding(4)
+        Image(systemName: syncStatus.symbolName)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(syncStatus == .error ? Color.yellow : Color.white)
+            .overlayGlyphShadow()
+            .padding(6)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
     }
     
     /// Returns the thumbnail image view with optional matched geometry effect
@@ -391,8 +340,7 @@ struct PhotoThumbnailView: View {
         } else {
             // A static placeholder: one animating spinner per loading cell was
             // measurable main-thread work during fast scrolling.
-            Rectangle()
-                .fill(Color.gray.opacity(0.3))
+            Color(.secondarySystemFill)
         }
     }
     
@@ -482,6 +430,13 @@ struct PhotoThumbnailView: View {
         let minutes = Int(duration) / 60
         let seconds = Int(duration) % 60
         return String(format: "%d:%02d", minutes, seconds)
+    }
+}
+
+private extension View {
+    /// Keeps white glyphs readable on bright photos without a background plate.
+    func overlayGlyphShadow() -> some View {
+        shadow(color: .black.opacity(0.55), radius: 2, y: 0.5)
     }
 }
 

@@ -11,7 +11,7 @@
 // MARK: - Login View
 "login.title" = "YAIIU";
 "login.subtitle" = "Téléversez vos photos sur le serveur Immich";
-"login.serverURL" = "URL du serveur (externe)";
+"login.serverURL" = "URL du serveur";
 "login.serverURL.placeholder" = "Ex. : https://immich.example.com";
 "login.internalServerURL" = "URL du serveur interne";
 "login.internalServerURL.placeholder" = "Ex. : http://192.168.1.100:2283";
@@ -25,12 +25,8 @@
 "login.apiKey.placeholder" = "Entrez votre clé API";
 "login.button" = "Connexion";
 "login.button.connecting" = "Connexion en cours...";
-"login.error.title" = "Erreur de connexion";
 "login.error.invalidApiKey" = "Impossible de valider la clé API, veuillez vérifier si votre clé API est correcte";
-"login.error.connectionFailed" = "Impossible de se connecter au serveur : %@";
-"login.error.ok" = "OK";
-"login.backgroundUploadNote.title" = "💡 Note sur le téléversement en arrière-plan iOS 26.1+";
-"login.backgroundUploadNote.message" = "Si vous utilisez iOS 26.1 ou version ultérieure et souhaitez utiliser la fonction de téléversement en arrière-plan, vous devez déployer immich-proxy séparément.";
+"login.backgroundUploadNote.message" = "Le téléversement en arrière-plan sous iOS 26.1 ou ultérieur nécessite immich-proxy sur votre serveur.";
 "login.backgroundUploadNote.learnMore" = "En savoir plus";
 "login.backgroundUploadNote.link" = "https://github.com/FawenYo/YAIIU/blob/main/immich-proxy/README.md";
 "login.reLoginNotice.title" = "Reconnexion requise";
@@ -52,7 +48,6 @@
 "settings.edit" = "Modifier";
 "settings.save" = "Enregistrer";
 "settings.cancel" = "Annuler";
-"settings.apiKey" = "Clé API";
 "settings.internalNetworkSettings" = "Paramètres du réseau interne";
 "settings.wifiSSID" = "Nom du réseau WiFi";
 "settings.wifiSSID.placeholder" = "Ex. : MaisonWiFi";
@@ -82,7 +77,7 @@
 "settings.exportDatabase" = "Exporter la base de données";
 "settings.logout" = "Déconnexion";
 "settings.logout.confirm.title" = "Confirmer la déconnexion";
-"settings.logout.confirm.message" = "Êtes-vous sûr de vouloir vous déconnecter ?";
+"settings.logout.confirm.message" = "Le téléversement en arrière-plan s'arrêtera. Les photos sur cet appareil et sur votre serveur ne sont pas affectées.";
 "settings.logout.cancel" = "Annuler";
 "settings.logs" = "Journaux";
 "settings.logCount" = "Entrées de journal";
@@ -155,11 +150,8 @@
 "uploadProgress.empty.title" = "Aucun élément en cours de téléversement";
 "uploadProgress.empty.message" = "Sélectionnez des photos et appuyez sur téléverser pour commencer";
 "uploadProgress.empty.success" = "%d éléments téléversés avec succès";
-"uploadProgress.overall" = "Progression du téléversement";
 "uploadProgress.uploading" = "Téléversement en cours...";
 "uploadProgress.paused" = "En pause";
-"uploadProgress.files" = "(%d/%d fichiers)";
-"uploadProgress.fileCount" = "%d fichiers";
 "uploadProgress.video" = "Vidéo";
 
 // MARK: - Upload Item Status
@@ -202,7 +194,7 @@
 "import.result.importedRecords" = "Importés avec succès :";
 "import.result.alreadyOnServer" = "Déjà sur le serveur :";
 "import.result.skippedRecords" = "Enregistrements ignorés :";
-"import.result.tip" = "💡 Les photos/vidéos déjà sur le serveur ne seront pas téléversées à nouveau";
+"import.result.tip" = "Les éléments déjà présents sur le serveur ne seront pas téléversés à nouveau.";
 "import.alert.ok" = "OK";
 "import.alert.importFailed" = "Échec de l'importation";
 
@@ -251,8 +243,6 @@
 "initialSetup.completedDescription" = "Les données de votre serveur ont été synchronisées avec succès";
 "initialSetup.failed" = "Échec de la synchronisation";
 "initialSetup.failedDescription" = "Une erreur s'est produite lors de la synchronisation";
-"initialSetup.syncedAssets" = "Ressources synchronisées";
-"initialSetup.continue" = "Continuer";
 "initialSetup.retry" = "Réessayer";
 "initialSetup.skip" = "Ignorer pour l'instant";
 "initialSetup.fetchedAssets" = "%d ressources récupérées";
@@ -300,3 +290,60 @@
 "language.de" = "Deutsch";
 "language.fr" = "Français";
 "language.system" = "Par défaut du système";
+
+// MARK: - Friendly Errors
+"errors.offline" = "Vous êtes hors ligne. Vérifiez votre connexion Internet et réessayez.";
+"errors.hostNotFound" = "Serveur introuvable. Vérifiez l'adresse saisie.";
+"errors.unreachable" = "Le serveur ne répond pas. Vérifiez qu'il est démarré et accessible depuis ce réseau.";
+"errors.certificate" = "Impossible d'établir une connexion sécurisée. Vérifiez le certificat HTTPS du serveur.";
+"errors.invalidAddress" = "Cette adresse de serveur n'est pas valide.";
+"errors.notImmich" = "Aucun serveur Immich trouvé à cette adresse.";
+"errors.credentials" = "E-mail ou mot de passe incorrect.";
+"errors.sessionExpired" = "Votre session a expiré. Déconnectez-vous puis reconnectez-vous.";
+"errors.fileTooLarge" = "Ce fichier dépasse la limite de téléversement du serveur.";
+"errors.server" = "Le serveur a signalé un problème (erreur %d).";
+
+// MARK: - Sync Status
+"syncStatus.pending" = "Pas encore vérifié";
+"syncStatus.checking" = "Vérification";
+"syncStatus.notUploaded" = "Non téléversé";
+"syncStatus.uploaded" = "Téléversé";
+"syncStatus.error" = "Vérification impossible";
+
+// MARK: - Shared Additions
+"login.showPassword" = "Afficher le mot de passe";
+"login.hidePassword" = "Masquer le mot de passe";
+"onboarding.step" = "Étape %d sur %d";
+"photoGrid.selectItems" = "Sélectionner";
+"photoGrid.selectedCount" = "%d sélectionnés";
+"photoGrid.filter.button" = "Filtrer";
+"photoGrid.filter.clear" = "Effacer le filtre";
+"photoGrid.notUploadedCount" = "%d non téléversés";
+"photoGrid.uploadAll" = "Tout téléverser (%d)";
+"photoGrid.empty.library.title" = "Aucune photo ni vidéo";
+"photoGrid.empty.library.message" = "Les photos et vidéos de cet appareil apparaissent ici.";
+"photoGrid.empty.notUploaded.title" = "Tout est sauvegardé";
+"photoGrid.empty.notUploaded.message" = "Vos photos et vidéos sont sur votre serveur Immich.";
+"photoGrid.empty.favorites.title" = "Aucun favori";
+"photoGrid.empty.favorites.message" = "Les éléments ajoutés aux favoris dans l'app Photos apparaissent ici.";
+"photoGrid.empty.album.title" = "Cet album est vide";
+"photoGrid.item.photo" = "Photo";
+"photoGrid.item.video" = "Vidéo";
+"photoGrid.item.favorite" = "Favori";
+"uploadProgress.count" = "%d sur %d";
+"uploadProgress.failedCount" = "%d n'ont pas pu être téléversés";
+"uploadProgress.retry" = "Réessayer";
+"uploadProgress.clear" = "Vider la file";
+"uploadProgress.clear.message" = "Vos photos restent sur cet appareil. Vous pouvez les téléverser à nouveau à tout moment.";
+"uploadProgress.more" = "Plus";
+"settings.advanced" = "Avancé";
+"photoDetail.close" = "Fermer";
+"photoDetail.info" = "Infos";
+"photoDetail.next" = "Suivant";
+"photoDetail.previous" = "Précédent";
+"photoDetail.play" = "Lire";
+"photoDetail.pause" = "Pause";
+"photoDetail.skipBack" = "Reculer de 5 secondes";
+"photoDetail.skipForward" = "Avancer de 5 secondes";
+"photoDetail.speed" = "Vitesse de lecture";
+"photoDetail.position" = "Position de lecture";

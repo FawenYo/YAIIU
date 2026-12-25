@@ -90,6 +90,11 @@ final class LanguageManager: ObservableObject {
         return currentLanguage.rawValue
     }
     
+    /// Dates must follow the in-app language, not the system one.
+    var locale: Locale {
+        currentLanguage.localeIdentifier.map(Locale.init(identifier:)) ?? .autoupdatingCurrent
+    }
+    
     func setLanguage(_ language: AppLanguage) {
         guard language != currentLanguage else { return }
         currentLanguage = language
@@ -159,17 +164,13 @@ enum L10n {
         static var emailPlaceholder: String { "login.email.placeholder".localized }
         static var password: String { "login.password".localized }
         static var passwordPlaceholder: String { "login.password.placeholder".localized }
+        static var showPassword: String { "login.showPassword".localized }
+        static var hidePassword: String { "login.hidePassword".localized }
         static var apiKey: String { "login.apiKey".localized }
         static var apiKeyPlaceholder: String { "login.apiKey.placeholder".localized }
         static var button: String { "login.button".localized }
         static var buttonConnecting: String { "login.button.connecting".localized }
-        static var errorTitle: String { "login.error.title".localized }
         static var errorInvalidApiKey: String { "login.error.invalidApiKey".localized }
-        static func errorConnectionFailed(_ error: String) -> String {
-            return "login.error.connectionFailed".localized(with: error)
-        }
-        static var errorOk: String { "login.error.ok".localized }
-        static var backgroundUploadNoteTitle: String { "login.backgroundUploadNote.title".localized }
         static var backgroundUploadNoteMessage: String { "login.backgroundUploadNote.message".localized }
         static var backgroundUploadNoteLearnMore: String { "login.backgroundUploadNote.learnMore".localized }
         static var backgroundUploadNoteLink: String { "login.backgroundUploadNote.link".localized }
@@ -196,7 +197,6 @@ enum L10n {
         static var edit: String { "settings.edit".localized }
         static var save: String { "settings.save".localized }
         static var cancel: String { "settings.cancel".localized }
-        static var apiKey: String { "settings.apiKey".localized }
         static var wifiSSID: String { "settings.wifiSSID".localized }
         static var wifiSSIDPlaceholder: String { "settings.wifiSSID.placeholder".localized }
         static var wifiSSIDHint: String { "settings.wifiSSID.hint".localized }
@@ -249,6 +249,7 @@ enum L10n {
         static var currentLanguage: String { "settings.currentLanguage".localized }
         static var changeLanguage: String { "settings.changeLanguage".localized }
         static var systemDefault: String { "settings.systemDefault".localized }
+        static var advanced: String { "settings.advanced".localized }
     }
     
     // MARK: - Photo Grid
@@ -309,6 +310,28 @@ enum L10n {
         static var selectAllNotUploaded: String { "photoGrid.selectAllNotUploaded".localized }
         static var sectionToday: String { "photoGrid.section.today".localized }
         static var sectionYesterday: String { "photoGrid.section.yesterday".localized }
+        static var selectItems: String { "photoGrid.selectItems".localized }
+        static func selectedCount(_ count: Int) -> String {
+            return "photoGrid.selectedCount".localized(with: count)
+        }
+        static var filterButton: String { "photoGrid.filter.button".localized }
+        static var filterClear: String { "photoGrid.filter.clear".localized }
+        static func notUploadedCount(_ count: Int) -> String {
+            return "photoGrid.notUploadedCount".localized(with: count)
+        }
+        static func uploadAll(_ count: Int) -> String {
+            return "photoGrid.uploadAll".localized(with: count)
+        }
+        static var emptyLibraryTitle: String { "photoGrid.empty.library.title".localized }
+        static var emptyLibraryMessage: String { "photoGrid.empty.library.message".localized }
+        static var emptyNotUploadedTitle: String { "photoGrid.empty.notUploaded.title".localized }
+        static var emptyNotUploadedMessage: String { "photoGrid.empty.notUploaded.message".localized }
+        static var emptyFavoritesTitle: String { "photoGrid.empty.favorites.title".localized }
+        static var emptyFavoritesMessage: String { "photoGrid.empty.favorites.message".localized }
+        static var emptyAlbumTitle: String { "photoGrid.empty.album.title".localized }
+        static var itemPhoto: String { "photoGrid.item.photo".localized }
+        static var itemVideo: String { "photoGrid.item.video".localized }
+        static var itemFavorite: String { "photoGrid.item.favorite".localized }
     }
     
     // MARK: - Upload Progress
@@ -321,16 +344,19 @@ enum L10n {
         static func emptySuccess(_ count: Int) -> String {
             return "uploadProgress.empty.success".localized(with: count)
         }
-        static var overall: String { "uploadProgress.overall".localized }
         static var uploading: String { "uploadProgress.uploading".localized }
         static var paused: String { "uploadProgress.paused".localized }
-        static func files(_ current: Int, _ total: Int) -> String {
-            return "uploadProgress.files".localized(with: current, total)
-        }
-        static func fileCount(_ count: Int) -> String {
-            return "uploadProgress.fileCount".localized(with: count)
-        }
         static var video: String { "uploadProgress.video".localized }
+        static func count(_ current: Int, _ total: Int) -> String {
+            return "uploadProgress.count".localized(with: current, total)
+        }
+        static func failedCount(_ count: Int) -> String {
+            return "uploadProgress.failedCount".localized(with: count)
+        }
+        static var retry: String { "uploadProgress.retry".localized }
+        static var clear: String { "uploadProgress.clear".localized }
+        static var clearMessage: String { "uploadProgress.clear.message".localized }
+        static var more: String { "uploadProgress.more".localized }
     }
     
     // MARK: - Upload Status
@@ -400,6 +426,9 @@ enum L10n {
             return "onboarding.validation.success".localized(with: count)
         }
         static var startImport: String { "onboarding.startImport".localized }
+        static func step(_ current: Int, _ total: Int) -> String {
+            return "onboarding.step".localized(with: current, total)
+        }
     }
     
     // MARK: - Initial Setup
@@ -412,8 +441,6 @@ enum L10n {
         static var completedDescription: String { "initialSetup.completedDescription".localized }
         static var failed: String { "initialSetup.failed".localized }
         static var failedDescription: String { "initialSetup.failedDescription".localized }
-        static var syncedAssets: String { "initialSetup.syncedAssets".localized }
-        static var continue_: String { "initialSetup.continue".localized }
         static var retry: String { "initialSetup.retry".localized }
         static var skip: String { "initialSetup.skip".localized }
         static func fetchedAssets(_ count: Int) -> String {
@@ -475,8 +502,43 @@ enum L10n {
         static var screenshot: String { "photoDetail.screenshot".localized }
         static var noLensInfo: String { "photoDetail.noLensInfo".localized }
         static var previewRequiresAssets: String { "photoDetail.previewRequiresAssets".localized }
+        static var close: String { "photoDetail.close".localized }
+        static var info: String { "photoDetail.info".localized }
+        static var next: String { "photoDetail.next".localized }
+        static var previous: String { "photoDetail.previous".localized }
+        static var play: String { "photoDetail.play".localized }
+        static var pause: String { "photoDetail.pause".localized }
+        static var skipBack: String { "photoDetail.skipBack".localized }
+        static var skipForward: String { "photoDetail.skipForward".localized }
+        static var speed: String { "photoDetail.speed".localized }
+        static var position: String { "photoDetail.position".localized }
     }
     
+    // MARK: - Friendly Errors
+    enum Errors {
+        static var offline: String { "errors.offline".localized }
+        static var hostNotFound: String { "errors.hostNotFound".localized }
+        static var unreachable: String { "errors.unreachable".localized }
+        static var certificate: String { "errors.certificate".localized }
+        static var invalidAddress: String { "errors.invalidAddress".localized }
+        static var notImmich: String { "errors.notImmich".localized }
+        static var credentials: String { "errors.credentials".localized }
+        static var sessionExpired: String { "errors.sessionExpired".localized }
+        static var fileTooLarge: String { "errors.fileTooLarge".localized }
+        static func server(_ statusCode: Int) -> String {
+            return "errors.server".localized(with: statusCode)
+        }
+    }
+
+    // MARK: - Sync Status
+    enum SyncStatus {
+        static var pending: String { "syncStatus.pending".localized }
+        static var checking: String { "syncStatus.checking".localized }
+        static var notUploaded: String { "syncStatus.notUploaded".localized }
+        static var uploaded: String { "syncStatus.uploaded".localized }
+        static var error: String { "syncStatus.error".localized }
+    }
+
     // MARK: - iCloud ID Sync
     enum CloudIdSync {
         static var title: String { "cloudIdSync.title".localized }

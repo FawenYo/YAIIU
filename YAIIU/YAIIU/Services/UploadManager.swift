@@ -60,23 +60,6 @@ class UploadItem: Identifiable, ObservableObject {
             return errorMessage ?? L10n.UploadStatus.failed
         }
     }
-
-    var statusColor: Color {
-        switch status {
-        case .pending:
-            return .gray
-        case .preparing:
-            return .orange
-        case .uploading:
-            return .blue
-        case .processing:
-            return .orange
-        case .completed:
-            return .green
-        case .failed:
-            return .red
-        }
-    }
 }
 
 enum TimezoneGeocodingError: Error {
@@ -201,6 +184,8 @@ class UploadManager: ObservableObject {
     private let photoLibraryManager = PhotoLibraryManager.shared
     private var uploadTask: Task<Void, Never>?
     private var isPaused: Bool = false
+    /// Identifies the newest run; an older one that is still draining must stop.
+    private var currentRun = 0
     
     // Two slots for transferring bytes; separately bound the number of
     // in-flight requests waiting for Immich to acknowledge processing.
@@ -213,6 +198,10 @@ class UploadManager: ObservableObject {
     
     var totalCount: Int {
         uploadQueue.count
+    }
+
+    var failedCount: Int {
+        uploadQueue.filter { $0.status == .failed }.count
     }
     
     var overallProgress: Double {
@@ -346,8 +335,14 @@ class UploadManager: ObservableObject {
         isPaused = false
         setIdleTimerDisabled(true)
         
+        currentRun &+= 1
+        let run = currentRun
+        let previousRun = uploadTask
         uploadTask = Task {
-            await processUploadQueueParallel()
+            // A paused run still finishes its in-flight requests. Starting over
+            // the same items before it ends would upload them twice.
+            await previousRun?.value
+            await processUploadQueueParallel(run: run)
         }
     }
     
@@ -365,7 +360,12 @@ class UploadManager: ObservableObject {
         }
     }
     
-    private func processUploadQueueParallel() async {
+    private func shouldStop(run: Int) -> Bool {
+        isPaused || run != currentRun || Task.isCancelled
+    }
+
+    private func processUploadQueueParallel(run: Int) async {
+        guard !shouldStop(run: run) else { return }
         let settingsManager = SettingsManager()
         let serverURL = settingsManager.activeServerURL
         let apiKey = settingsManager.apiKey
@@ -392,14 +392,14 @@ class UploadManager: ObservableObject {
             let itemsToUpload = uploadQueue.filter { $0.status != .completed }
             
             while index < itemsToUpload.count || activeCount > 0 {
-                if isPaused {
-                    logInfo("Upload paused by user", category: .upload)
+                if shouldStop(run: run) {
+                    logInfo("Upload run stopped", category: .upload)
                     group.cancelAll()
                     break
                 }
                 
                 while activeCount < maxInFlightUploads && index < itemsToUpload.count {
-                    if isPaused { break }
+                    if shouldStop(run: run) { break }
                     
                     let item = itemsToUpload[index]
                     index += 1
@@ -440,7 +440,7 @@ class UploadManager: ObservableObject {
                                     item.status = .pending
                                 } else {
                                     item.status = .failed
-                                    item.errorMessage = error.localizedDescription
+                                    item.errorMessage = UserFacingError.message(for: error, context: .upload)
                                 }
                             }
                             return (item, false)
@@ -493,9 +493,10 @@ class UploadManager: ObservableObject {
         }
         
         await MainActor.run {
+            uploadQueue.removeAll { $0.status == .completed }
+            guard run == currentRun else { return }
             isUploading = false
             setIdleTimerDisabled(false)
-            uploadQueue.removeAll { $0.status == .completed }
             // Preparations finishing while this run was active appended items
             // outside its snapshot; pick them up instead of leaving them pending.
             if !isPaused && uploadQueue.contains(where: { $0.status == .pending }) {

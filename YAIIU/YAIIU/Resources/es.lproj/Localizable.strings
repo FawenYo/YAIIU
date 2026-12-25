@@ -11,7 +11,7 @@
 // MARK: - Login View
 "login.title" = "YAIIU";
 "login.subtitle" = "Sube tus fotos al servidor Immich";
-"login.serverURL" = "URL del servidor (externo)";
+"login.serverURL" = "URL del servidor";
 "login.serverURL.placeholder" = "Ej.: https://immich.example.com";
 "login.internalServerURL" = "URL del servidor interno";
 "login.internalServerURL.placeholder" = "Ej.: http://192.168.1.100:2283";
@@ -25,12 +25,8 @@
 "login.apiKey.placeholder" = "Introduce tu clave API";
 "login.button" = "Iniciar sesión";
 "login.button.connecting" = "Conectando...";
-"login.error.title" = "Error de conexión";
 "login.error.invalidApiKey" = "No se puede validar la clave API, por favor verifica que sea correcta";
-"login.error.connectionFailed" = "No se puede conectar al servidor: %@";
-"login.error.ok" = "Aceptar";
-"login.backgroundUploadNote.title" = "💡 Nota sobre subida en segundo plano en iOS 26.1+";
-"login.backgroundUploadNote.message" = "Si usas iOS 26.1 o posterior y quieres usar la función de subida en segundo plano, necesitas desplegar immich-proxy por separado.";
+"login.backgroundUploadNote.message" = "La subida en segundo plano en iOS 26.1 o posterior necesita immich-proxy en tu servidor.";
 "login.backgroundUploadNote.learnMore" = "Más información";
 "login.backgroundUploadNote.link" = "https://github.com/FawenYo/YAIIU/blob/main/immich-proxy/README.md";
 "login.reLoginNotice.title" = "Inicio de sesión requerido";
@@ -52,7 +48,6 @@
 "settings.edit" = "Editar";
 "settings.save" = "Guardar";
 "settings.cancel" = "Cancelar";
-"settings.apiKey" = "Clave API";
 "settings.internalNetworkSettings" = "Ajustes de red interna";
 "settings.wifiSSID" = "Nombre de red WiFi";
 "settings.wifiSSID.placeholder" = "Ej.: MiWiFi";
@@ -82,7 +77,7 @@
 "settings.exportDatabase" = "Exportar base de datos";
 "settings.logout" = "Cerrar sesión";
 "settings.logout.confirm.title" = "Confirmar cierre de sesión";
-"settings.logout.confirm.message" = "¿Estás seguro de que quieres cerrar sesión?";
+"settings.logout.confirm.message" = "La subida en segundo plano se detendrá. Las fotos de este dispositivo y del servidor no se verán afectadas.";
 "settings.logout.cancel" = "Cancelar";
 "settings.logs" = "Registros";
 "settings.logCount" = "Entradas de registro";
@@ -155,11 +150,8 @@
 "uploadProgress.empty.title" = "No hay elementos subiendo";
 "uploadProgress.empty.message" = "Selecciona fotos y toca subir para comenzar";
 "uploadProgress.empty.success" = "Se subieron %d elementos correctamente";
-"uploadProgress.overall" = "Progreso de subida";
 "uploadProgress.uploading" = "Subiendo...";
 "uploadProgress.paused" = "Pausado";
-"uploadProgress.files" = "(%d/%d archivos)";
-"uploadProgress.fileCount" = "%d archivos";
 "uploadProgress.video" = "Vídeo";
 
 // MARK: - Upload Item Status
@@ -202,7 +194,7 @@
 "import.result.importedRecords" = "Importados correctamente:";
 "import.result.alreadyOnServer" = "Ya en el servidor:";
 "import.result.skippedRecords" = "Registros omitidos:";
-"import.result.tip" = "💡 Las fotos/vídeos que ya están en el servidor no se subirán de nuevo";
+"import.result.tip" = "Los elementos que ya están en el servidor no se volverán a subir.";
 "import.alert.ok" = "Aceptar";
 "import.alert.importFailed" = "Importación fallida";
 
@@ -251,8 +243,6 @@
 "initialSetup.completedDescription" = "Los datos de tu servidor se han sincronizado correctamente";
 "initialSetup.failed" = "Sincronización fallida";
 "initialSetup.failedDescription" = "Ocurrió un error durante la sincronización";
-"initialSetup.syncedAssets" = "Activos sincronizados";
-"initialSetup.continue" = "Continuar";
 "initialSetup.retry" = "Reintentar";
 "initialSetup.skip" = "Omitir por ahora";
 "initialSetup.fetchedAssets" = "%d activos obtenidos";
@@ -300,3 +290,60 @@
 "language.de" = "Deutsch";
 "language.fr" = "Français";
 "language.system" = "Predeterminado del sistema";
+
+// MARK: - Friendly Errors
+"errors.offline" = "No tienes conexión. Comprueba tu conexión a Internet e inténtalo de nuevo.";
+"errors.hostNotFound" = "No se encuentra el servidor. Comprueba que la dirección esté bien escrita.";
+"errors.unreachable" = "El servidor no responde. Asegúrate de que esté en marcha y accesible desde esta red.";
+"errors.certificate" = "No se pudo establecer una conexión segura. Comprueba el certificado HTTPS del servidor.";
+"errors.invalidAddress" = "Esta no es una dirección de servidor válida.";
+"errors.notImmich" = "No hay ningún servidor Immich en esta dirección.";
+"errors.credentials" = "El correo o la contraseña no son correctos.";
+"errors.sessionExpired" = "Tu sesión ha caducado. Cierra sesión y vuelve a iniciarla.";
+"errors.fileTooLarge" = "Este archivo supera el límite de subida del servidor.";
+"errors.server" = "El servidor informó de un problema (error %d).";
+
+// MARK: - Sync Status
+"syncStatus.pending" = "Sin comprobar";
+"syncStatus.checking" = "Comprobando";
+"syncStatus.notUploaded" = "No subido";
+"syncStatus.uploaded" = "Subido";
+"syncStatus.error" = "No se pudo comprobar";
+
+// MARK: - Shared Additions
+"login.showPassword" = "Mostrar contraseña";
+"login.hidePassword" = "Ocultar contraseña";
+"onboarding.step" = "Paso %d de %d";
+"photoGrid.selectItems" = "Seleccionar";
+"photoGrid.selectedCount" = "%d seleccionados";
+"photoGrid.filter.button" = "Filtrar";
+"photoGrid.filter.clear" = "Quitar filtro";
+"photoGrid.notUploadedCount" = "%d sin subir";
+"photoGrid.uploadAll" = "Subir todo (%d)";
+"photoGrid.empty.library.title" = "No hay fotos ni vídeos";
+"photoGrid.empty.library.message" = "Las fotos y los vídeos de este dispositivo aparecen aquí.";
+"photoGrid.empty.notUploaded.title" = "Todo está a salvo";
+"photoGrid.empty.notUploaded.message" = "Tus fotos y vídeos están en tu servidor Immich.";
+"photoGrid.empty.favorites.title" = "No hay favoritos";
+"photoGrid.empty.favorites.message" = "Aquí aparecen los elementos que marcas como favoritos en la app Fotos.";
+"photoGrid.empty.album.title" = "Este álbum está vacío";
+"photoGrid.item.photo" = "Foto";
+"photoGrid.item.video" = "Vídeo";
+"photoGrid.item.favorite" = "Favorito";
+"uploadProgress.count" = "%d de %d";
+"uploadProgress.failedCount" = "%d no se pudieron subir";
+"uploadProgress.retry" = "Reintentar";
+"uploadProgress.clear" = "Vaciar cola";
+"uploadProgress.clear.message" = "Tus fotos permanecen en este dispositivo. Puedes volver a subirlas cuando quieras.";
+"uploadProgress.more" = "Más";
+"settings.advanced" = "Avanzado";
+"photoDetail.close" = "Cerrar";
+"photoDetail.info" = "Información";
+"photoDetail.next" = "Siguiente";
+"photoDetail.previous" = "Anterior";
+"photoDetail.play" = "Reproducir";
+"photoDetail.pause" = "Pausar";
+"photoDetail.skipBack" = "Retroceder 5 segundos";
+"photoDetail.skipForward" = "Avanzar 5 segundos";
+"photoDetail.speed" = "Velocidad de reproducción";
+"photoDetail.position" = "Posición de reproducción";
