@@ -126,6 +126,17 @@ discovery budgets, and reports remaining work so the system runs it again.
   current pending list, since the extension is still applying the foreground
   effects itself.
 
+## Background catch-up
+
+`BackgroundJournalCatchUp` schedules a `BGProcessingTask` that runs the app's
+replay while the device is charging. It is requested when the app enters the
+background and again on every run, at least one hour apart; the system decides
+when it runs. It advances the cursors only and does not hash or upload.
+
+When the system ends the task, the current window commits and the next replay
+resumes from it. The task never scans the whole library: a missing, expired or
+diverged cursor is left for the next time the app opens.
+
 ## Realignment
 
 The cursors drift apart on every install, after the extension resets its own
