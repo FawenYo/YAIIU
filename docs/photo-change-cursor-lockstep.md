@@ -75,7 +75,7 @@ Both commit paths open `BEGIN IMMEDIATE`, so reading the cursors and writing the
 cannot interleave with the other process.
 
 `BackgroundUploadDatabase.commitPersistentChange(insertedAssetIds:updatedAssetIds:deletedAssetIds:assetStates:expectedTokenData:tokenData:allowsForegroundLockstep:)`
-handles one journal event:
+handles one coalesced `PhotoChangeWindow`:
 - returns `.failed` without writing when any updated, non-deleted asset has no
   adjustment version (unchanged rule: replay it next run)
 - returns `.cursorMoved` when `change_tokens` no longer equals
@@ -88,7 +88,7 @@ handles one journal event:
   never advances its own cursor, so the extension must not advance it either.
 
 `HashCacheRepository.commitForegroundPhotoJournalWindow(range:snapshots:expectedTokenData:tokenData:)`
-handles one coalesced `ForegroundPhotoChangeBatch` window:
+handles one coalesced `PhotoChangeWindow` window:
 - returns `.cursorMoved` when `foreground_photo_change_state` no longer equals
   `expectedTokenData`
 - applies the foreground effects. In lockstep, and only when every updated
@@ -100,11 +100,21 @@ handles one coalesced `ForegroundPhotoChangeBatch` window:
   fail, the savepoint is rolled back and the window commits foreground-only,
   instead of failing the whole window into the full-snapshot fallback.
 
-`ForegroundPhotoChangeBatch` tracks `updatedIdentifiers` separately so
+`PhotoChangeWindow` tracks `updatedIdentifiers` separately so
 `journalRange(snapshots:)` can hand the background effects the inserted/updated
 split they need. Coalescing many events into one range gives the same result
 as per-event commits: both effect sets read the current PhotoKit state, not
-per-event history, and the window already flushes at delete/reinsert barriers.
+per-event history. A deletion supersedes earlier updates in the same window, and
+reinserting a deleted identifier flushes the window first.
+
+Both processes use the same window limits, so an interrupted replay repeats at
+most one window. The extension also commits at least every 2 seconds. If a window
+holds an updated asset PhotoKit cannot resolve, the extension replays that window
+one change at a time, so everything before the unresolved change is still kept.
+
+The extension reads the journal for at most 15 seconds per run. When it stops
+early it still creates upload jobs for assets already queued, with shorter
+discovery budgets, and reports remaining work so the system runs it again.
 
 ### Conflicts
 
@@ -149,7 +159,7 @@ and lets the version backfill run first; realignment happens on a later launch.
 - Realignment costs one library enumeration of identifier, hidden state,
   modification date and adjustment version. It runs once per drift, not once
   per launch.
-- While in lockstep, each extension event also fetches the state of inserted
+- While in lockstep, each extension window also fetches the state of inserted
   assets (previously only updated ones) to record their hidden state.
 - Limited Photos access never reaches the replay (`.fallbackSnapshot`), so it
   never realigns or advances the extension cursor.

@@ -119,6 +119,7 @@
 "photoGrid.processing.preparing" = "Wird vorbereitet";
 "photoGrid.processing.syncingServer" = "Serverdaten werden synchronisiert…";
 "photoGrid.processing.readingPhotoLibrary" = "Änderungen der Fotomediathek werden gelesen…";
+"photoGrid.processing.readingChanges" = "Änderungen der Fotomediathek werden gelesen… %d gelesen";
 "photoGrid.processing.preparingComparison" = "Fotovergleich wird vorbereitet…";
 "photoGrid.processing.title" = "Fotos werden vorbereitet";
 "photoGrid.processing.waitingDetail" = "Fotodaten werden verarbeitet. Danach wird automatisch fortgesetzt.";

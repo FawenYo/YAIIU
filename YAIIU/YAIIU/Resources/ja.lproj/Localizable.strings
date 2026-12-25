@@ -119,6 +119,7 @@
 "photoGrid.processing.preparing" = "準備中";
 "photoGrid.processing.syncingServer" = "サーバーデータを同期中…";
 "photoGrid.processing.readingPhotoLibrary" = "写真ライブラリの変更を読み込み中…";
+"photoGrid.processing.readingChanges" = "写真ライブラリの変更を読み込み中… %d件";
 "photoGrid.processing.preparingComparison" = "写真の比較を準備中…";
 "photoGrid.processing.title" = "写真を準備中";
 "photoGrid.processing.waitingDetail" = "写真データを処理しています。完了すると自動的に続行します。";

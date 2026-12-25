@@ -1,4 +1,5 @@
 import Foundation
+import Photos
 import SQLite3
 
 private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
@@ -12,8 +13,8 @@ struct PhotoAssetChangeState: Equatable, Sendable {
     let adjustmentVersion: String?
 }
 
-/// A contiguous range of PhotoKit persistent changes. The foreground coalesces
-/// many journal events into one range; the extension commits one event at a time.
+/// A contiguous range of PhotoKit persistent changes, usually many journal events
+/// coalesced by `PhotoChangeWindow`.
 struct PhotoChangeJournalRange {
     var insertedIdentifiers: Set<String>
     var updatedIdentifiers: Set<String>
@@ -30,6 +31,105 @@ struct PhotoChangeJournalRange {
         updatedIdentifiers.subtracting(deletedIdentifiers).allSatisfy {
             states[$0]?.adjustmentVersion != nil
         }
+    }
+}
+
+/// Bounded PhotoKit journal window. Coalesce historical updates before
+/// requesting expensive PHAssetResource metadata: on devices with large
+/// libraries, repeated iCloud/metadata updates can span thousands of journal
+/// events. Each flush persists its cursor atomically with the work it represents.
+/// The distinct-ID cap also bounds native PhotoKit snapshots and memory use.
+struct PhotoChangeWindow {
+    // An interrupted replay loses at most one window, so keep it to a few seconds.
+    static let maxChangeBatches = 512
+    static let maxChangedIdentifiers = 1024
+
+    private(set) var affectedIdentifiers = Set<String>()
+    /// Subset of `affectedIdentifiers` reported as updated (not only inserted).
+    private(set) var updatedIdentifiers = Set<String>()
+    private(set) var deletedIdentifiers = Set<String>()
+    // Production retains the latest immutable PhotoKit checkpoint in memory
+    // and archives it only at the atomic SQLite window boundary.
+    // Synthetic Data checkpoints remain supported for deterministic tests.
+    private(set) var tokenData: Data?
+    private(set) var changeToken: PHPersistentChangeToken?
+    private(set) var changeCount = 0
+
+    var hasPending: Bool { tokenData != nil || changeToken != nil }
+
+    func serializedTokenData() throws -> Data? {
+        if let changeToken {
+            return try NSKeyedArchiver.archivedData(
+                withRootObject: changeToken, requiringSecureCoding: true
+            )
+        }
+        return tokenData
+    }
+
+    /// Reinsertion after a deletion is an ordering barrier: the deletion must
+    /// commit first so the new asset cannot reuse old evidence. A deletion after
+    /// an update needs no barrier because it supersedes the update.
+    func requiresFlushBefore(adding affected: Set<String>) -> Bool {
+        hasPending && !affected.isDisjoint(with: deletedIdentifiers)
+    }
+
+    var shouldFlush: Bool {
+        changeCount >= Self.maxChangeBatches ||
+            affectedIdentifiers.count + deletedIdentifiers.count >= Self.maxChangedIdentifiers
+    }
+
+    private mutating func appendIdentifiers(
+        affected: Set<String>,
+        updated: Set<String>,
+        deleted: Set<String>
+    ) {
+        affectedIdentifiers.formUnion(affected)
+        updatedIdentifiers.formUnion(updated.intersection(affected))
+        affectedIdentifiers.subtract(deleted)
+        updatedIdentifiers.subtract(deleted)
+        deletedIdentifiers.formUnion(deleted)
+        changeCount += 1
+    }
+
+    /// The window as a journal range. An identifier is never both affected and
+    /// deleted: deletion wins, and reinsertion flushes first.
+    func journalRange(states: [String: PhotoAssetChangeState]) -> PhotoChangeJournalRange {
+        PhotoChangeJournalRange(
+            insertedIdentifiers: affectedIdentifiers.subtracting(updatedIdentifiers),
+            updatedIdentifiers: updatedIdentifiers,
+            deletedIdentifiers: deletedIdentifiers,
+            states: states
+        )
+    }
+
+    // Used by the real PhotoKit replay; archiving on each incoming event
+    // unnecessarily serializes thousands of empty or repeated changes.
+    mutating func append(
+        affected: Set<String>,
+        updated: Set<String>,
+        deleted: Set<String>,
+        token: PHPersistentChangeToken
+    ) {
+        appendIdentifiers(affected: affected, updated: updated, deleted: deleted)
+        changeToken = token
+        tokenData = nil
+    }
+
+    // Tests supply deterministic checkpoint bytes without constructing an
+    // opaque system PhotoKit token.
+    mutating func append(
+        affected: Set<String>,
+        updated: Set<String> = [],
+        deleted: Set<String>,
+        tokenData: Data
+    ) {
+        appendIdentifiers(affected: affected, updated: updated, deleted: deleted)
+        self.tokenData = tokenData
+        changeToken = nil
+    }
+
+    mutating func reset() {
+        self = Self()
     }
 }
 

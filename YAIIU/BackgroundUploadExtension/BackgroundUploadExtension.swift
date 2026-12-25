@@ -480,6 +480,7 @@ final class BackgroundUploadExtensionCore {
         }
 
         let persistentMode: Bool
+        var ingestionIncomplete = false
         var bootstrapTokenData: Data?
 
         if database.loadChangeToken() != nil {
@@ -492,7 +493,10 @@ final class BackgroundUploadExtensionCore {
                 // can no longer provide complete details. Do that on the next pass.
                 return .remaining
             case .partial:
-                return .remaining
+                // Changes read so far are already queued. Upload them now: a long
+                // journal can take several runs, and those can be a day apart.
+                persistentMode = true
+                ingestionIncomplete = true
             case .cancelled:
                 return .deferred
             }
@@ -514,7 +518,9 @@ final class BackgroundUploadExtensionCore {
         let discovery: DiscoveryResult
         if persistentMode {
             discovery = try timeStage("create.delta-discovery") {
-                try fetchQueuedResources(limit: max(capacity * 2, 20))
+                try fetchQueuedResources(
+                    limit: max(capacity * 2, 20), ingestionIncomplete: ingestionIncomplete
+                )
             }
             logDebug("Delta discovery found \(discovery.resources.count) pending resources")
         } else {
@@ -584,7 +590,7 @@ final class BackgroundUploadExtensionCore {
         // An incomplete discovery scan (limit or time budget hit) means unscheduled
         // resources remain beyond what this batch was built from.
         let truncated = batch.count < resources.count || !discovery.complete
-        if truncated {
+        if batch.count < resources.count {
             logDebug("Capped new jobs to \(batch.count) of \(resources.count) pending to respect job limit")
         }
 
@@ -761,6 +767,9 @@ final class BackgroundUploadExtensionCore {
     // extension's execution budget, and the system kills it without a crash report.
     private let ingestTimeBudget: TimeInterval = 15
 
+    // The system can end a run at any time, so commit at least this often.
+    private let ingestCommitInterval: TimeInterval = 2
+
     private func archiveChangeToken(_ token: PHPersistentChangeToken) throws -> Data {
         try NSKeyedArchiver.archivedData(
             withRootObject: token,
@@ -775,135 +784,76 @@ final class BackgroundUploadExtensionCore {
         )
     }
 
+    private struct IngestionTotals {
+        var changes = 0
+        var commits = 0
+        var inserted = 0
+        var updated = 0
+        var deleted = 0
+        var retainedVersions = 0
+        var invalidatedVersions = 0
+        var foregroundCandidates = 0
+        var foregroundSkipped = 0
+        var foregroundCursorAdvances = 0
+        var readElapsed: TimeInterval = 0
+        var stateElapsed: TimeInterval = 0
+        var commitElapsed: TimeInterval = 0
+    }
+
+    private enum ReplayOutcome {
+        case finished
+        case stoppedOnBudget
+        case cancelled
+        case cursorMoved
+        // A window holds an updated asset PhotoKit cannot resolve; nothing in
+        // that window was committed.
+        case unresolvedUpdate
+    }
+
     /// Copies PhotoKit's durable change history into our app-group queue. Each
-    /// persistent change and its token are committed in one SQLite transaction, so
-    /// termination can cause replay but can never cause a skipped asset.
+    /// window of changes and its last token are committed in one SQLite transaction,
+    /// so termination can cause replay but can never cause a skipped asset.
     private func ingestPersistentChanges() throws -> PersistentChangeIngestionResult {
-        guard let tokenData = database.loadChangeToken(),
+        guard var tokenData = database.loadChangeToken(),
               let token = unarchiveChangeToken(tokenData) else {
             database.clearChangeToken()
             logWarning("Persistent change token could not be decoded; scheduling bootstrap reconciliation")
             return .requiresBootstrap
         }
 
-        let library = PHPhotoLibrary.shared()
+        let deadline = Date().addingTimeInterval(ingestTimeBudget)
+        var totals = IngestionTotals()
+        defer { logIngestion(totals) }
 
         do {
-            let changes = try library.fetchPersistentChanges(since: token)
-            var changeCount = 0
-            var insertedCount = 0
-            var updatedCount = 0
-            var deletedCount = 0
-            var retainedVersionCount = 0
-            var invalidatedVersionCount = 0
-            var foregroundCandidates = 0
-            var foregroundSkipped = 0
-
-            var expectedTokenData: Data? = tokenData
-            let allowsForegroundLockstep =
-                PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized
-            var foregroundCursorAdvances = 0
-            var stoppedOnBudget = false
-            let deadline = Date().addingTimeInterval(ingestTimeBudget)
-
-            ingestion: for change in changes {
-                if isCancelled { break }
-                // Always commit at least one change so every run makes progress.
-                if changeCount > 0 && Date() >= deadline {
-                    stoppedOnBudget = true
-                    break
-                }
-                let details = try change.changeDetails(for: .asset)
-                let inserted = details.insertedLocalIdentifiers
-                let deleted = details.deletedLocalIdentifiers
-                let updated = details.updatedLocalIdentifiers
-                // PhotoKit can report metadata or iCloud storage state as updates.
-                // Fetch current versions without downloading original resources.
-                // Inserted assets are included so a lockstep commit can also
-                // record their hidden state in the foreground inventory.
-                var assetStates: [String: PhotoAssetChangeState] = [:]
-                let changed = Array(inserted.union(updated).subtracting(deleted))
-                if !changed.isEmpty {
-                    let options = PHFetchOptions.includingAllBurstAssets()
-                    options.includeHiddenAssets = true
-                    options.wantsIncrementalChangeDetails = false
-                    for start in stride(from: 0, to: changed.count, by: 300) {
-                        autoreleasepool {
-                            let end = min(start + 300, changed.count)
-                            let assets = PHAsset.fetchAssets(
-                                withLocalIdentifiers: Array(changed[start..<end]),
-                                options: options
-                            )
-                            assets.enumerateObjects { asset, _, _ in
-                                autoreleasepool {
-                                    assetStates[asset.localIdentifier] = PhotoAssetChangeState(
-                                        localIdentifier: asset.localIdentifier,
-                                        isHidden: asset.isHidden,
-                                        isBurstFrame: asset.isNonRepresentativeBurstFrame,
-                                        modificationDate: asset.modificationDate,
-                                        adjustmentVersion: PhotoAssetAdjustmentVersion.make(for: asset)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                let unresolvedUpdates = updated.subtracting(deleted).filter { assetStates[$0] == nil }
-                if !unresolvedUpdates.isEmpty {
-                    logWarning("Persistent change has \(unresolvedUpdates.count) unresolved updated asset(s); retrying next run: \(unresolvedUpdates.sorted().prefix(5).joined(separator: ", "))")
-                }
-                let nextTokenData = try archiveChangeToken(change.changeToken)
-
-                let result = database.commitPersistentChange(
-                    insertedAssetIds: inserted,
-                    updatedAssetIds: updated,
-                    deletedAssetIds: deleted,
-                    assetStates: assetStates,
-                    expectedTokenData: expectedTokenData,
-                    tokenData: nextTokenData,
-                    allowsForegroundLockstep: allowsForegroundLockstep
+            var outcome = try replayChanges(
+                since: token, tokenData: &tokenData, coalescing: true, deadline: deadline, totals: &totals
+            )
+            if case .unresolvedUpdate = outcome, let resumeToken = unarchiveChangeToken(tokenData) {
+                // Go change by change to keep everything before the unresolved one.
+                logDebug("Persistent change window has an unresolved update; replaying it one change at a time")
+                outcome = try replayChanges(
+                    since: resumeToken, tokenData: &tokenData, coalescing: false, deadline: deadline, totals: &totals
                 )
-                let summary: PhotoAssetChangeCommitSummary
-                switch result {
-                case .committed(let committed):
-                    summary = committed
-                case .cursorMoved:
-                    // The app replayed this range in lockstep and already applied
-                    // the background effects. Resume from its cursor next run.
-                    logDebug("Persistent change cursor advanced by the app; stopping this ingestion pass")
-                    break ingestion
-                case .failed:
-                    throw NSError(
-                        domain: "com.fawenyo.yaiiu.background-upload",
-                        code: 1,
-                        userInfo: [
-                            NSLocalizedDescriptionKey:
-                                "Failed to atomically persist PhotoKit change history"
-                        ]
-                    )
-                }
-                expectedTokenData = nextTokenData
-
-                changeCount += 1
-                insertedCount += inserted.count
-                updatedCount += updated.count
-                deletedCount += deleted.count
-                retainedVersionCount += summary.retainedVersions
-                invalidatedVersionCount += summary.invalidatedVersions
-                foregroundCandidates += summary.foregroundCandidatesQueued
-                foregroundSkipped += summary.foregroundVerifiedSkipped
-                if summary.advancedForegroundCursor { foregroundCursorAdvances += 1 }
-            }
-
-            if changeCount > 0 {
-                log("Persistent changes: \(changeCount) batch(es), \(insertedCount) inserted, \(updatedCount) updated (\(retainedVersionCount) cached versions retained, \(invalidatedVersionCount) invalidated/unknown), \(deletedCount) deleted; foreground pending candidates=\(foregroundCandidates), verified updates skipped=\(foregroundSkipped), foreground cursor advanced=\(foregroundCursorAdvances)")
             }
             if isCancelled { return .cancelled }
-            if stoppedOnBudget {
+
+            switch outcome {
+            case .finished:
+                return .ready
+            case .cancelled:
+                return .cancelled
+            case .cursorMoved:
+                // The app replayed this range in lockstep and already applied
+                // the background effects. Resume from its cursor next run.
+                logDebug("Persistent change cursor advanced by the app; stopping this ingestion pass")
+                return .ready
+            case .stoppedOnBudget:
                 logWarning("Persistent change ingestion reached its time budget; resuming next run")
                 return .partial
+            case .unresolvedUpdate:
+                throw ingestionFailure()
             }
-            return .ready
         } catch let error as NSError
             where error.domain == PHPhotosErrorDomain
             && (
@@ -915,6 +865,156 @@ final class BackgroundUploadExtensionCore {
             logWarning("Persistent PhotoKit history is no longer complete; falling back to bootstrap reconciliation")
             return .requiresBootstrap
         }
+    }
+
+    private func ingestionFailure() -> NSError {
+        NSError(
+            domain: "com.fawenyo.yaiiu.background-upload",
+            code: 1,
+            userInfo: [NSLocalizedDescriptionKey: "Failed to atomically persist PhotoKit change history"]
+        )
+    }
+
+    /// Commits changes after `token`, moving `tokenData` to the last committed one.
+    private func replayChanges(
+        since token: PHPersistentChangeToken,
+        tokenData: inout Data,
+        coalescing: Bool,
+        deadline: Date,
+        totals: inout IngestionTotals
+    ) throws -> ReplayOutcome {
+        var window = PhotoChangeWindow()
+        var windowStartedAt = Date()
+        var readAny = false
+        var stoppedOnBudget = false
+
+        // Returns the outcome that ends the replay, or nil once committed.
+        func commitWindow() throws -> ReplayOutcome? {
+            guard let nextTokenData = try window.serializedTokenData() else { return nil }
+            let stateStartedAt = Date()
+            let range = window.journalRange(states: fetchStates(for: window.affectedIdentifiers))
+            totals.stateElapsed += Date().timeIntervalSince(stateStartedAt)
+
+            guard range.hasVersionEvidenceForEveryUpdate else {
+                if !coalescing {
+                    let unresolved = range.updatedIdentifiers.filter { range.states[$0]?.adjustmentVersion == nil }
+                    logWarning("Persistent change has \(unresolved.count) unresolved updated asset(s); retrying next run: \(unresolved.sorted().prefix(5).joined(separator: ", "))")
+                }
+                return .unresolvedUpdate
+            }
+
+            let commitStartedAt = Date()
+            let result = database.commitPersistentChange(
+                insertedAssetIds: range.insertedIdentifiers,
+                updatedAssetIds: range.updatedIdentifiers,
+                deletedAssetIds: range.deletedIdentifiers,
+                assetStates: range.states,
+                expectedTokenData: tokenData,
+                tokenData: nextTokenData,
+                allowsForegroundLockstep:
+                    PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized
+            )
+            totals.commitElapsed += Date().timeIntervalSince(commitStartedAt)
+
+            switch result {
+            case .committed(let summary):
+                tokenData = nextTokenData
+                totals.changes += window.changeCount
+                totals.commits += 1
+                totals.inserted += range.insertedIdentifiers.count
+                totals.updated += range.updatedIdentifiers.count
+                totals.deleted += range.deletedIdentifiers.count
+                totals.retainedVersions += summary.retainedVersions
+                totals.invalidatedVersions += summary.invalidatedVersions
+                totals.foregroundCandidates += summary.foregroundCandidatesQueued
+                totals.foregroundSkipped += summary.foregroundVerifiedSkipped
+                if summary.advancedForegroundCursor { totals.foregroundCursorAdvances += 1 }
+                window.reset()
+                windowStartedAt = Date()
+                return nil
+            case .cursorMoved:
+                return .cursorMoved
+            case .failed:
+                throw ingestionFailure()
+            }
+        }
+
+        let changes = try PHPhotoLibrary.shared().fetchPersistentChanges(since: token).makeIterator()
+        while true {
+            if isCancelled { return .cancelled }
+            // Always commit at least one change so every run makes progress.
+            if readAny && Date() >= deadline {
+                stoppedOnBudget = true
+                break
+            }
+            let readStartedAt = Date()
+            guard let change = changes.next() else { break }
+            let details = try change.changeDetails(for: .asset)
+            let deleted = details.deletedLocalIdentifiers
+            let updated = details.updatedLocalIdentifiers
+            let affected = details.insertedLocalIdentifiers.union(updated).subtracting(deleted)
+            totals.readElapsed += Date().timeIntervalSince(readStartedAt)
+            readAny = true
+
+            if window.requiresFlushBefore(adding: affected), let outcome = try commitWindow() {
+                return outcome
+            }
+            window.append(affected: affected, updated: updated, deleted: deleted, token: change.changeToken)
+            if !coalescing || window.shouldFlush
+                || Date().timeIntervalSince(windowStartedAt) >= ingestCommitInterval,
+               let outcome = try commitWindow() {
+                return outcome
+            }
+        }
+        if let outcome = try commitWindow() { return outcome }
+        return stoppedOnBudget ? .stoppedOnBudget : .finished
+    }
+
+    /// PhotoKit can report metadata or iCloud storage state as updates. Read
+    /// current versions without downloading original resources. Inserted assets are
+    /// included so a lockstep commit can also record their hidden state.
+    private func fetchStates(for identifiers: Set<String>) -> [String: PhotoAssetChangeState] {
+        let identifiers = Array(identifiers)
+        var states: [String: PhotoAssetChangeState] = [:]
+        let options = PHFetchOptions.includingAllBurstAssets()
+        options.includeHiddenAssets = true
+        options.wantsIncrementalChangeDetails = false
+        for start in stride(from: 0, to: identifiers.count, by: 300) {
+            autoreleasepool {
+                let end = min(start + 300, identifiers.count)
+                PHAsset.fetchAssets(
+                    withLocalIdentifiers: Array(identifiers[start..<end]),
+                    options: options
+                ).enumerateObjects { asset, _, _ in
+                    autoreleasepool {
+                        states[asset.localIdentifier] = PhotoAssetChangeState(
+                            localIdentifier: asset.localIdentifier,
+                            isHidden: asset.isHidden,
+                            isBurstFrame: asset.isNonRepresentativeBurstFrame,
+                            modificationDate: asset.modificationDate,
+                            adjustmentVersion: PhotoAssetAdjustmentVersion.make(for: asset)
+                        )
+                    }
+                }
+            }
+        }
+        return states
+    }
+
+    private func logIngestion(_ totals: IngestionTotals) {
+        guard totals.changes > 0 else { return }
+        func seconds(_ value: TimeInterval) -> String { String(format: "%.1fs", value) }
+        log(
+            "Persistent changes: \(totals.changes) batch(es) in \(totals.commits) commit(s), "
+                + "\(totals.inserted) inserted, \(totals.updated) updated "
+                + "(\(totals.retainedVersions) cached versions retained, "
+                + "\(totals.invalidatedVersions) invalidated/unknown), \(totals.deleted) deleted; "
+                + "foreground pending candidates=\(totals.foregroundCandidates), "
+                + "verified updates skipped=\(totals.foregroundSkipped), "
+                + "foreground cursor advanced=\(totals.foregroundCursorAdvances); "
+                + "read=\(seconds(totals.readElapsed)), states=\(seconds(totals.stateElapsed)), "
+                + "sqlite=\(seconds(totals.commitElapsed))"
+        )
     }
 
     // MARK: - Resource Discovery
@@ -936,8 +1036,12 @@ final class BackgroundUploadExtensionCore {
     private let queuePruneTimeBudget: TimeInterval = 8
     private let queuePruneBatchSize = 1000
 
-    private func pruneQueuedAssetsOnServer() throws {
-        let deadline = Date().addingTimeInterval(queuePruneTimeBudget)
+    // Ingestion that ran out of time already used most of the run.
+    private let discoveryTimeBudgetAfterPartialIngestion: TimeInterval = 8
+    private let queuePruneTimeBudgetAfterPartialIngestion: TimeInterval = 3
+
+    private func pruneQueuedAssetsOnServer(timeBudget: TimeInterval) throws {
+        let deadline = Date().addingTimeInterval(timeBudget)
         var cursor: (enqueuedAt: Double, assetId: String)?
         var removed = 0
         while !isCancelled, Date() < deadline {
@@ -973,15 +1077,18 @@ final class BackgroundUploadExtensionCore {
 
     /// Resolves only assets captured by PhotoKit persistent history. The queue entry
     /// remains until every uploadable resource is confirmed uploaded, making retries
-    /// idempotent without returning to a full-library scan.
-    private func fetchQueuedResources(limit: Int) throws -> DiscoveryResult {
-        try pruneQueuedAssetsOnServer()
+    /// idempotent without returning to a full-library scan. While journal changes
+    /// remain unread the result is never complete, so the system runs us again.
+    private func fetchQueuedResources(limit: Int, ingestionIncomplete: Bool) throws -> DiscoveryResult {
+        try pruneQueuedAssetsOnServer(
+            timeBudget: ingestionIncomplete ? queuePruneTimeBudgetAfterPartialIngestion : queuePruneTimeBudget
+        )
         let scanLimit = max(limit * 2, 50)
         let queuedIds = try database.getQueuedAssetIds(limit: scanLimit + 1)
         let hasMoreQueuedAssets = queuedIds.count > scanLimit
         let assetIds = Array(queuedIds.prefix(scanLimit))
         guard !assetIds.isEmpty else {
-            return DiscoveryResult(resources: [], complete: true)
+            return DiscoveryResult(resources: [], complete: !ingestionIncomplete)
         }
 
         let inflightKeys = database.getInflightJobKeys()
@@ -995,7 +1102,9 @@ final class BackgroundUploadExtensionCore {
         var pending = [PHAssetResource]()
         var stoppedEarly = false
         var zeroResourceAssetIds = Set<String>()
-        let deadline = Date().addingTimeInterval(discoveryTimeBudget)
+        let deadline = Date().addingTimeInterval(
+            ingestionIncomplete ? discoveryTimeBudgetAfterPartialIngestion : discoveryTimeBudget
+        )
 
         fetchResult.enumerateObjects { asset, _, stop in
             if self.isCancelled || Date() >= deadline {
@@ -1089,7 +1198,7 @@ final class BackgroundUploadExtensionCore {
         return DiscoveryResult(
             resources: pending,
             // Queue rows covered by live PhotoKit jobs are filtered by the DB query.
-            complete: !stoppedEarly && !hasMoreQueuedAssets
+            complete: !stoppedEarly && !hasMoreQueuedAssets && !ingestionIncomplete
         )
     }
 

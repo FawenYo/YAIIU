@@ -159,68 +159,12 @@ struct PhotoKitBaselineProgress: Equatable, Sendable {
 
 
 
-/// Bounded PhotoKit journal window. Coalesce historical updates before
-/// requesting expensive PHAssetResource metadata: on devices with large
-/// libraries, repeated iCloud/metadata updates can span thousands of journal
-/// events. Each flush persists its cursor atomically with the work it represents.
-/// The distinct-ID cap also bounds native PhotoKit snapshots and memory use.
-struct ForegroundPhotoChangeBatch {
-    static let maxChangeBatches = 4096
-    static let maxChangedIdentifiers = 4096
+/// Journal entries read by the running replay. PhotoKit does not report a total.
+final class ForegroundReplayProgress: ObservableObject {
+    @Published fileprivate(set) var changesRead = 0
+}
 
-    private(set) var affectedIdentifiers = Set<String>()
-    /// Subset of `affectedIdentifiers` reported as updated (not only inserted).
-    private(set) var updatedIdentifiers = Set<String>()
-    private(set) var deletedIdentifiers = Set<String>()
-    // Production retains the latest immutable PhotoKit checkpoint in memory
-    // and archives it only at the atomic SQLite window boundary.
-    // Synthetic Data checkpoints remain supported for deterministic tests.
-    private(set) var tokenData: Data?
-    private(set) var changeToken: PHPersistentChangeToken?
-    private(set) var changeCount = 0
-
-    var hasPending: Bool { tokenData != nil || changeToken != nil }
-
-    func serializedTokenData() throws -> Data? {
-        if let changeToken {
-            return try NSKeyedArchiver.archivedData(
-                withRootObject: changeToken, requiringSecureCoding: true
-            )
-        }
-        return tokenData
-    }
-
-    /// Deletion is an ordering barrier only when an identifier crosses from
-    /// update to delete or from delete to insert/update. Unrelated deletions
-    /// can be coalesced into this window without an extra PhotoKit fetch.
-    func requiresFlushBefore(
-        adding affected: Set<String>,
-        deleting deleted: Set<String>
-    ) -> Bool {
-        hasPending && (
-            !affected.isDisjoint(with: deletedIdentifiers) ||
-            !deleted.isDisjoint(with: affectedIdentifiers)
-        )
-    }
-
-    var shouldFlush: Bool {
-        changeCount >= Self.maxChangeBatches ||
-            affectedIdentifiers.count + deletedIdentifiers.count >= Self.maxChangedIdentifiers
-    }
-
-    private mutating func appendIdentifiers(
-        affected: Set<String>,
-        updated: Set<String>,
-        deleted: Set<String>
-    ) {
-        affectedIdentifiers.formUnion(affected)
-        updatedIdentifiers.formUnion(updated.intersection(affected))
-        deletedIdentifiers.formUnion(deleted)
-        changeCount += 1
-    }
-
-    /// The window as a journal range. Barrier flushes keep an identifier from
-    /// being both affected and deleted within one window.
+extension PhotoChangeWindow {
     func journalRange(snapshots: [PhotoAssetSnapshot]) -> PhotoChangeJournalRange {
         var states: [String: PhotoAssetChangeState] = [:]
         for snapshot in snapshots {
@@ -232,42 +176,7 @@ struct ForegroundPhotoChangeBatch {
                 adjustmentVersion: snapshot.adjustmentVersion
             )
         }
-        return PhotoChangeJournalRange(
-            insertedIdentifiers: affectedIdentifiers.subtracting(updatedIdentifiers),
-            updatedIdentifiers: updatedIdentifiers,
-            deletedIdentifiers: deletedIdentifiers,
-            states: states
-        )
-    }
-
-    // Used by the real PhotoKit replay; archiving on each incoming event
-    // unnecessarily serializes thousands of empty or repeated changes.
-    mutating func append(
-        affected: Set<String>,
-        updated: Set<String>,
-        deleted: Set<String>,
-        token: PHPersistentChangeToken
-    ) {
-        appendIdentifiers(affected: affected, updated: updated, deleted: deleted)
-        changeToken = token
-        tokenData = nil
-    }
-
-    // Tests supply deterministic checkpoint bytes without constructing an
-    // opaque system PhotoKit token.
-    mutating func append(
-        affected: Set<String>,
-        updated: Set<String> = [],
-        deleted: Set<String>,
-        tokenData: Data
-    ) {
-        appendIdentifiers(affected: affected, updated: updated, deleted: deleted)
-        self.tokenData = tokenData
-        changeToken = nil
-    }
-
-    mutating func reset() {
-        self = Self()
+        return journalRange(states: states)
     }
 }
 
@@ -305,6 +214,9 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
     @Published private(set) var isLoading: Bool = false
     @Published private(set) var assetCount: Int = 0
     @Published private(set) var foregroundBaselineProgress: PhotoKitBaselineProgress?
+    /// Not `@Published`: only the status text observes it, so frequent updates
+    /// do not re-evaluate every view that observes this manager.
+    let foregroundReplayProgress = ForegroundReplayProgress()
     /// Invalidates PhotoKit-based grid filters when favorites or album membership changes.
     @Published private(set) var libraryRevision: Int = 0
     /// A live PhotoKit event makes the persisted inventory potentially stale
@@ -1065,6 +977,13 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
         }
     }
 
+    private func publishForegroundChangesRead(_ count: Int) {
+        DispatchQueue.main.async { [foregroundReplayProgress] in
+            guard foregroundReplayProgress.changesRead != count else { return }
+            foregroundReplayProgress.changesRead = count
+        }
+    }
+
     /// Call on a background queue, never on the first-paint UI path.
     /// On normal launches this reads PhotoKit persistent history plus durable
     /// unresolved IDs; it does NOT walk the entire asset library.
@@ -1077,6 +996,7 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
     private func prepareForegroundPhotoWork(forceVersionBaseline: Bool) -> ForegroundPhotoWork {
         Self.foregroundChangeQueue.sync {
             let result = prepareForegroundPhotoWorkLocked()
+            publishForegroundChangesRead(0)
             // Caller holds ServerAssetVerificationGate across this method.
             // Backfill may invalidate old checksums; never let server
             // verification bind an iCloud ID using one of those stale hashes.
@@ -1160,7 +1080,7 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
                 var emptyAssetBatches = 0
                 var uniqueUpdatedIdentifiers = Set<String>()
                 var sampleIdentifiersLogged = 0
-                var window = ForegroundPhotoChangeBatch()
+                var window = PhotoChangeWindow()
                 var committedWindows = 0
                 var fetchedSnapshotCount = 0
                 var totalPhotoKitElapsed: TimeInterval = 0
@@ -1175,6 +1095,7 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
                 var totalJournalIterateElapsed: CFTimeInterval = 0
                 var unresolvedLookups = 0
                 let replayStartedAt = Date()
+                var progressPublishedAt = replayStartedAt
 
                 // Apply a bounded window using PhotoKit's latest PHAsset state.
                 // Keeping the cursor in the same SQLite transaction as pending
@@ -1212,7 +1133,7 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
                     var windowDiagnosticSnapshotsElapsed: CFTimeInterval = 0
                     var diagnosticSnapshotCount = 0
                     // A single persistent-change batch can contain thousands of
-                    // IDs even when the logical journal window is capped at 512.
+                    // IDs even though the window caps distinct identifiers.
                     // Bound native PHFetchResult allocations without splitting
                     // the atomic SQLite cursor+work transaction.
                     for start in stride(from: 0, to: identifiers.count, by: 300) {
@@ -1337,9 +1258,9 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
                     totalIdentifierSetElapsed += CFAbsoluteTimeGetCurrent() - identifierSetStartedAt
                     let affected = inserted.union(updated).subtracting(deleted)
 
-                    // A deletion is a barrier: never merge an earlier update
-                    // with a later deletion/reinsertion of the same identifier.
-                    if window.requiresFlushBefore(adding: affected, deleting: deleted),
+                    // Never merge a deletion with a later reinsertion of the
+                    // same identifier.
+                    if window.requiresFlushBefore(adding: affected),
                        let work = finish(flushWindow()) {
                         return work
                     }
@@ -1348,6 +1269,10 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
                     uniqueUpdatedIdentifiers.formUnion(updated)
 
                     processedBatches += 1
+                    if Date().timeIntervalSince(progressPublishedAt) >= 0.5 {
+                        progressPublishedAt = Date()
+                        publishForegroundChangesRead(processedBatches)
+                    }
                     touchedAssets += affected.count + deleted.count
                     insertedCount += inserted.count
                     updatedCount += updated.count

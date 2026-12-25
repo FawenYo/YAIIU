@@ -117,6 +117,17 @@ enum PhotoGridProcessingStripPolicy {
     }
 }
 
+/// Observes the replay count on its own so updates redraw only this text.
+private struct ReplayProgressText: View {
+    @ObservedObject var progress: ForegroundReplayProgress
+
+    var body: some View {
+        Text(progress.changesRead > 0
+            ? L10n.PhotoGrid.processingReadingChanges(progress.changesRead)
+            : L10n.PhotoGrid.processingReadingPhotoLibrary)
+    }
+}
+
 // MARK: - Drag Selection State
 
 private final class DragSelectionState: ObservableObject {
@@ -975,7 +986,13 @@ struct PhotoGridView: View {
                     .scaleEffect(0.7)
                     .padding(.vertical, 2)
 
-                Text(getCompactProcessingStatusText())
+                Group {
+                    if processingStage == .readingPhotoLibrary {
+                        ReplayProgressText(progress: photoLibraryManager.foregroundReplayProgress)
+                    } else {
+                        Text(getProcessingStatusText())
+                    }
+                }
                     .font(.system(size: 12).monospacedDigit())
                     .foregroundColor(.secondary)
                     .lineLimit(1)
@@ -987,27 +1004,12 @@ struct PhotoGridView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color(.systemGray6))
             .allowsHitTesting(false)
-            .accessibilityLabel(getProcessingStatusText())
+            .accessibilityElement(children: .combine)
         } else {
             EmptyView()
         }
     }
 
-    private func getCompactProcessingStatusText() -> String {
-        switch processingStage {
-        case let .analyzing(current, total):
-            return total > 0
-                ? L10n.PhotoGrid.processingAnalyzing(current, total)
-                : L10n.PhotoGrid.processingPreparing
-        case let .checking(current, total):
-            return total > 0
-                ? L10n.PhotoGrid.processingComparing(current, total)
-                : L10n.PhotoGrid.processingPreparing
-        default:
-            return L10n.PhotoGrid.processingPreparing
-        }
-    }
-    
     private func getProcessingStatusText() -> String {
         switch processingStage {
         case let .analyzing(current, total):

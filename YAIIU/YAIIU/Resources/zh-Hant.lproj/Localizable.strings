@@ -120,6 +120,7 @@
 "photoGrid.processing.preparing" = "準備中";
 "photoGrid.processing.syncingServer" = "正在同步伺服器資料…";
 "photoGrid.processing.readingPhotoLibrary" = "正在讀取照片庫變更…";
+"photoGrid.processing.readingChanges" = "正在讀取照片庫變更… 已讀 %d 筆";
 "photoGrid.processing.preparingComparison" = "正在準備照片比對…";
 "photoGrid.processing.title" = "正在準備照片";
 "photoGrid.processing.waitingDetail" = "正在處理照片資料，完成後會自動繼續。";
