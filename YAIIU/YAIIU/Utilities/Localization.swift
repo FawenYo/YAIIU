@@ -239,8 +239,7 @@ enum L10n {
         static var appVersion: String { "settings.appVersion".localized }
         static var searchLogs: String { "settings.searchLogs".localized }
         static var filterAll: String { "settings.filterAll".localized }
-        static var refreshLogs: String { "settings.refreshLogs".localized }
-        static var scrollToBottom: String { "settings.scrollToBottom".localized }
+        static var scrollToNewest: String { "settings.scrollToNewest".localized }
         static var noLogsAvailable: String { "settings.noLogsAvailable".localized }
         static var logCategory: String { "settings.logCategory".localized }
         static var logLevel: String { "settings.logLevel".localized }

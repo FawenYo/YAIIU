@@ -91,8 +91,7 @@
 "settings.appVersion" = "バージョン";
 "settings.searchLogs" = "ログを検索...";
 "settings.filterAll" = "すべて";
-"settings.refreshLogs" = "更新";
-"settings.scrollToBottom" = "最下部へスクロール";
+"settings.scrollToNewest" = "最新のログへ移動";
 "settings.noLogsAvailable" = "ログがありません";
 "settings.logCategory" = "カテゴリ";
 "settings.logLevel" = "ログレベル";

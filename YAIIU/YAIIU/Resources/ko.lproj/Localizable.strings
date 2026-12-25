@@ -91,8 +91,7 @@
 "settings.appVersion" = "버전";
 "settings.searchLogs" = "로그 검색...";
 "settings.filterAll" = "전체";
-"settings.refreshLogs" = "새로고침";
-"settings.scrollToBottom" = "맨 아래로 스크롤";
+"settings.scrollToNewest" = "최신 로그로 이동";
 "settings.noLogsAvailable" = "로그가 없습니다";
 "settings.logCategory" = "카테고리";
 "settings.logLevel" = "로그 레벨";

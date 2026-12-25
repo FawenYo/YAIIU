@@ -91,8 +91,7 @@
 "settings.appVersion" = "Version";
 "settings.searchLogs" = "Rechercher dans les journaux...";
 "settings.filterAll" = "Tous";
-"settings.refreshLogs" = "Actualiser";
-"settings.scrollToBottom" = "Défiler vers le bas";
+"settings.scrollToNewest" = "Aller au plus récent";
 "settings.noLogsAvailable" = "Aucun journal disponible";
 "settings.logCategory" = "Catégorie";
 "settings.logLevel" = "Niveau de journal";

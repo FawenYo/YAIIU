@@ -232,6 +232,20 @@ public final class LogFileWriter: @unchecked Sendable {
         return data[data.index(after: newline)...]
     }
     
+    /// Complete lines written after `offset`, which advances past them. A line still
+    /// being written stays for the next call. Starts over when the file was replaced.
+    public static func readNewLines(of url: URL, from offset: inout Int) -> Data? {
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
+            offset = 0
+            return nil
+        }
+        if data.count < offset { offset = 0 }
+        let unread = data[offset...]
+        guard let newline = unread.lastIndex(of: UInt8(ascii: "\n")) else { return nil }
+        offset = newline + 1
+        return unread[...newline]
+    }
+    
     // MARK: - Private (queue only)
     
     private func write(_ data: Data) {

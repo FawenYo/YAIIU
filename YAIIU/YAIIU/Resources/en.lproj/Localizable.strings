@@ -92,8 +92,7 @@
 "settings.appVersion" = "Version";
 "settings.searchLogs" = "Search logs...";
 "settings.filterAll" = "All";
-"settings.refreshLogs" = "Refresh";
-"settings.scrollToBottom" = "Scroll to Bottom";
+"settings.scrollToNewest" = "Scroll to Newest";
 "settings.noLogsAvailable" = "No logs available";
 "settings.logCategory" = "Category";
 "settings.logLevel" = "Log Level";

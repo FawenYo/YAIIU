@@ -92,8 +92,7 @@
 "settings.appVersion" = "版本";
 "settings.searchLogs" = "搜尋日誌...";
 "settings.filterAll" = "全部";
-"settings.refreshLogs" = "重新整理";
-"settings.scrollToBottom" = "滾動到底部";
+"settings.scrollToNewest" = "回到最新日誌";
 "settings.noLogsAvailable" = "沒有可用的日誌";
 "settings.logCategory" = "分類";
 "settings.logLevel" = "日誌等級";

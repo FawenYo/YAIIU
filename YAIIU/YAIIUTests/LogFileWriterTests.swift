@@ -39,6 +39,34 @@ final class LogFileWriterTests: XCTestCase {
         XCTAssertEqual(String(decoding: tail, as: UTF8.self), "charlie\n")
     }
 
+    func testReadNewLinesResumesWaitsForCompleteLinesAndRestartsAfterRemoval() throws {
+        var offset = 0
+        func next() -> String? {
+            LogFileWriter.readNewLines(of: fileURL, from: &offset).map { String(decoding: $0, as: UTF8.self) }
+        }
+        XCTAssertNil(next())
+        try Data("alpha\nbra".utf8).write(to: fileURL)
+        XCTAssertEqual(next(), "alpha\n")
+        XCTAssertNil(next())
+        try Data("alpha\nbravo\n".utf8).write(to: fileURL)
+        XCTAssertEqual(next(), "bravo\n")
+        XCTAssertNil(next())
+        try Data("new\n".utf8).write(to: fileURL)
+        XCTAssertEqual(next(), "new\n")
+    }
+
+    func testMergeKeepsNewestFirstWhenAnEntryArrivesLate() {
+        func entry(_ second: TimeInterval) -> LogEntry {
+            LogEntry(from: ParsedLogEntry(
+                timestamp: Date(timeIntervalSince1970: second), level: .info, category: "Test", message: "\(second)"
+            ))
+        }
+        let current = [entry(5), entry(3)]
+        let seconds = { (entries: [LogEntry]) in entries.map(\.timestamp.timeIntervalSince1970) }
+        XCTAssertEqual(seconds(LogViewerViewModel.merge([entry(6), entry(7)], into: current)), [7, 6, 5, 3])
+        XCTAssertEqual(seconds(LogViewerViewModel.merge([entry(4), entry(6)], into: current)), [6, 5, 4, 3])
+    }
+
     func testReadTailKeepsFirstLineStartingExactlyAtOffset() throws {
         try Data("alpha\nbravo\ncharlie\n".utf8).write(to: fileURL)
         let tail = try XCTUnwrap(LogFileWriter.readTail(of: fileURL, maxBytes: 14))

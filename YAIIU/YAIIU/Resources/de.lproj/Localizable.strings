@@ -91,8 +91,7 @@
 "settings.appVersion" = "Version";
 "settings.searchLogs" = "Protokolle durchsuchen...";
 "settings.filterAll" = "Alle";
-"settings.refreshLogs" = "Aktualisieren";
-"settings.scrollToBottom" = "Nach unten scrollen";
+"settings.scrollToNewest" = "Zum neuesten Eintrag";
 "settings.noLogsAvailable" = "Keine Protokolle verfügbar";
 "settings.logCategory" = "Kategorie";
 "settings.logLevel" = "Protokollstufe";
