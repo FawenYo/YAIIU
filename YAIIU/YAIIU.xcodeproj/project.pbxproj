@@ -92,6 +92,8 @@
 		LW0000010000000000000001 /* LogFileWriterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LW0000020000000000000001 /* LogFileWriterTests.swift */; };
 		FT0000010000000000000001 /* FavoriteChangeDetectorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FT0000020000000000000001 /* FavoriteChangeDetectorTests.swift */; };
 		SC0000010000000000000001 /* PhotoLibraryStatusCount.swift in Sources */ = {isa = PBXBuildFile; fileRef = SC0000020000000000000001 /* PhotoLibraryStatusCount.swift */; };
+		PK0000010000000000000001 /* PhotoIdentifierStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = PK0000010000000000000002 /* PhotoIdentifierStorage.swift */; };
+		PK0000020000000000000001 /* PhotoIdentifierStorageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = PK0000020000000000000002 /* PhotoIdentifierStorageTests.swift */; };
 		CT0000010000000000000001 /* PhotoLibraryStatusCountTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CT0000020000000000000001 /* PhotoLibraryStatusCountTests.swift */; };
 		A70000010000000000000001 /* DesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = A70000010000000000000002 /* DesignSystem.swift */; };
 		ML0000010000000000000001 /* MediaLoadState.swift in Sources */ = {isa = PBXBuildFile; fileRef = ML0000010000000000000002 /* MediaLoadState.swift */; };
@@ -230,6 +232,8 @@
 		LW0000020000000000000001 /* LogFileWriterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LogFileWriterTests.swift; sourceTree = "<group>"; };
 		FT0000020000000000000001 /* FavoriteChangeDetectorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FavoriteChangeDetectorTests.swift; sourceTree = "<group>"; };
 		SC0000020000000000000001 /* PhotoLibraryStatusCount.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoLibraryStatusCount.swift; sourceTree = "<group>"; };
+		PK0000010000000000000002 /* PhotoIdentifierStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoIdentifierStorage.swift; sourceTree = "<group>"; };
+		PK0000020000000000000002 /* PhotoIdentifierStorageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoIdentifierStorageTests.swift; sourceTree = "<group>"; };
 		CT0000020000000000000001 /* PhotoLibraryStatusCountTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoLibraryStatusCountTests.swift; sourceTree = "<group>"; };
 		A70000010000000000000002 /* DesignSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignSystem.swift; sourceTree = "<group>"; };
 		ML0000010000000000000002 /* MediaLoadState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaLoadState.swift; sourceTree = "<group>"; };
@@ -357,6 +361,7 @@
 				2A0000100000000000000001 /* PhotoLibraryManager.swift */,
 				PE0000020000000000000001 /* PhotoLibraryEnumeration.swift */,
 				SC0000020000000000000001 /* PhotoLibraryStatusCount.swift */,
+				PK0000010000000000000002 /* PhotoIdentifierStorage.swift */,
 				FC0000020000000000000001 /* FavoriteChangeDetector.swift */,
 				SR0000020000000000000001 /* CoalescingRefresh.swift */,
 				PF0000020000000000000001 /* PhotoGridFetchStorage.swift */,
@@ -481,6 +486,7 @@
 				A15000040000000000000001 /* CompositeInputStreamTests.swift */,
 				UQ0000020000000000000001 /* UploadQueueTests.swift */,
 				PI0000020000000000000001 /* PhotoInfoFormatTests.swift */,
+				PK0000020000000000000002 /* PhotoIdentifierStorageTests.swift */,
 				ML0000020000000000000002 /* PhotoPreviewStateTests.swift */,
 				A70000050000000000000002 /* UserFacingTextTests.swift */,
 				TS0000170000000000000001 /* HashPipelinePolicyTests.swift */,
@@ -642,6 +648,7 @@
 				2A00000F0000000000000001 /* PhotoLibraryManager.swift in Sources */,
 				PE0000010000000000000001 /* PhotoLibraryEnumeration.swift in Sources */,
 				SC0000010000000000000001 /* PhotoLibraryStatusCount.swift in Sources */,
+				PK0000010000000000000001 /* PhotoIdentifierStorage.swift in Sources */,
 				FC0000010000000000000001 /* FavoriteChangeDetector.swift in Sources */,
 				SR0000010000000000000001 /* CoalescingRefresh.swift in Sources */,
 				PF0000010000000000000001 /* PhotoGridFetchStorage.swift in Sources */,
@@ -723,6 +730,7 @@
 				A15000030000000000000001 /* CompositeInputStreamTests.swift in Sources */,
 				UQ0000010000000000000001 /* UploadQueueTests.swift in Sources */,
 				PI0000010000000000000001 /* PhotoInfoFormatTests.swift in Sources */,
+				PK0000020000000000000001 /* PhotoIdentifierStorageTests.swift in Sources */,
 				ML0000020000000000000001 /* PhotoPreviewStateTests.swift in Sources */,
 				A70000050000000000000001 /* UserFacingTextTests.swift in Sources */,
 				TS0000160000000000000001 /* HashPipelinePolicyTests.swift in Sources */,
