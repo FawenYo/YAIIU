@@ -1,4 +1,5 @@
 import Security
+import UIKit
 import XCTest
 @testable import YAIIU
 
@@ -30,6 +31,46 @@ final class AuthenticationPersistenceTests: XCTestCase {
         XCTAssertFalse(settings.isLoggedIn)
         XCTAssertTrue(defaults.bool(forKey: SettingsManager.isLoggedInKey))
         XCTAssertEqual(store.saveCount, 0)
+    }
+
+    func testLoginLockedOutAtLaunchRestoresOnUnlock() {
+        let defaults = makeDefaults(loggedIn: true, serverURL: "https://immich.example")
+        let store = StubCredentialStorage(value: "existing-token", readStatus: errSecInteractionNotAllowed)
+        let settings = SettingsManager(preferences: defaults, credentialStore: store)
+        XCTAssertFalse(settings.isLoggedIn)
+
+        store.readStatus = errSecSuccess
+        NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+
+        XCTAssertTrue(settings.isLoggedIn)
+        XCTAssertEqual(settings.apiKey, "existing-token")
+        XCTAssertEqual(store.saveCount, 0)
+    }
+
+    func testStoredCredentialBecomesReadableWhileLocked() throws {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.fawenyo.yaiiu",
+            kSecAttrAccount as String: "api_key"
+        ]
+        let store = SystemKeychainCredentialStore()
+        // Never touch a real login when the tests run on a device.
+        try XCTSkipUnless(store.load().status == errSecItemNotFound, "A credential is already stored")
+        defer { _ = store.delete() }
+        var legacy = query
+        legacy[kSecValueData as String] = Data("legacy-token".utf8)
+        legacy[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlocked
+        XCTAssertEqual(SecItemAdd(legacy as CFDictionary, nil), errSecSuccess)
+
+        XCTAssertEqual(store.load().value, "legacy-token")
+
+        var lookup = query
+        lookup[kSecReturnAttributes as String] = true
+        var result: AnyObject?
+        XCTAssertEqual(SecItemCopyMatching(lookup as CFDictionary, &result), errSecSuccess)
+        let accessible = (result as? [String: Any])?[kSecAttrAccessible as String] as? String
+        XCTAssertEqual(accessible, kSecAttrAccessibleAfterFirstUnlock as String)
+        XCTAssertEqual(store.load().value, "legacy-token")
     }
 
     func testMissingKeychainItemDoesNotEraseSavedLogin() {
@@ -103,7 +144,7 @@ final class AuthenticationPersistenceTests: XCTestCase {
 
 private final class StubCredentialStorage: CredentialStorage {
     let value: String?
-    let readStatus: OSStatus
+    var readStatus: OSStatus
     let saveStatus: OSStatus
     private(set) var saveCount = 0
 
