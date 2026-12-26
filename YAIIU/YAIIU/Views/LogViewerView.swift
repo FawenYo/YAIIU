@@ -7,7 +7,6 @@ struct LogViewerView: View {
     @State private var minimumLevel: LogLevel = .info
     @State private var selectedCategory: LogCategory?
     @State private var searchText = ""
-    @State private var scrollToBottomRequests = 0
     
     var body: some View {
         let logs = filteredLogs
@@ -17,7 +16,9 @@ struct LogViewerView: View {
             Divider()
             
             if !logs.isEmpty {
-                logList(logs)
+                LogList(logs: logs)
+                    // A new filter starts at the newest match.
+                    .id([minimumLevel.rawValue, selectedCategory?.rawValue, searchText])
             } else if viewModel.isLoading {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -33,7 +34,7 @@ struct LogViewerView: View {
             prompt: Text(L10n.Settings.searchLogs)
         )
         .toolbar {
-            ToolbarItemGroup(placement: .navigationBarTrailing) {
+            ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
                     Picker(L10n.Settings.logCategory, selection: $selectedCategory) {
                         Text(L10n.Settings.filterAll).tag(LogCategory?.none)
@@ -49,22 +50,10 @@ struct LogViewerView: View {
                             : "line.3.horizontal.decrease.circle.fill"
                     )
                 }
-                
-                Menu {
-                    Button(action: { viewModel.refreshLogs(minimumLevel: minimumLevel) }) {
-                        Label(L10n.Settings.refreshLogs, systemImage: "arrow.clockwise")
-                    }
-                    
-                    Button(action: { scrollToBottomRequests += 1 }) {
-                        Label(L10n.Settings.scrollToBottom, systemImage: "arrow.down.to.line")
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                }
             }
         }
-        .onChange(of: minimumLevel, initial: true) { _, level in
-            viewModel.refreshLogs(minimumLevel: level)
+        .task(id: minimumLevel) {
+            await viewModel.follow(minimumLevel: minimumLevel)
         }
     }
     
@@ -97,29 +86,6 @@ struct LogViewerView: View {
         .padding(.vertical, 8)
     }
     
-    // MARK: - Log List
-    
-    private func logList(_ logs: [LogEntry]) -> some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(logs) { entry in
-                        LogEntryRow(entry: entry)
-                        Divider()
-                    }
-                }
-            }
-            // Entries are chronological; open on the newest.
-            .defaultScrollAnchor(.bottom)
-            .onChange(of: scrollToBottomRequests) {
-                guard let lastEntry = logs.last else { return }
-                withAnimation {
-                    proxy.scrollTo(lastEntry.id, anchor: .bottom)
-                }
-            }
-        }
-    }
-    
     // MARK: - Empty State
     
     private var emptyState: some View {
@@ -144,6 +110,59 @@ struct LogViewerView: View {
             return searchText.isEmpty
                 || entry.message.localizedCaseInsensitiveContains(searchText)
                 || entry.category.localizedCaseInsensitiveContains(searchText)
+        }
+    }
+}
+
+// MARK: - Log List
+
+/// Newest first. Follows new entries while at the top; otherwise the entry being
+/// read stays in place.
+private struct LogList: View {
+    let logs: [LogEntry]
+    @State private var topEntryID: UUID?
+    
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(logs) { entry in
+                    VStack(spacing: 0) {
+                        LogEntryRow(entry: entry)
+                        Divider()
+                    }
+                }
+            }
+            .scrollTargetLayout()
+        }
+        .scrollPosition(id: $topEntryID, anchor: .top)
+        .onChange(of: logs.first?.id) { previousNewest, newest in
+            if topEntryID == nil || topEntryID == previousNewest {
+                topEntryID = newest
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            ScrollToNewestButton(newestID: logs.first?.id, topEntryID: $topEntryID)
+        }
+    }
+}
+
+/// Separate view so scrolling re-evaluates only the button, not the whole list.
+private struct ScrollToNewestButton: View {
+    let newestID: UUID?
+    @Binding var topEntryID: UUID?
+    
+    var body: some View {
+        if topEntryID != nil, topEntryID != newestID {
+            Button {
+                withAnimation { topEntryID = newestID }
+            } label: {
+                Image(systemName: "arrow.up")
+                    .font(.headline)
+                    .frame(width: 44, height: 44)
+                    .background(.regularMaterial, in: Circle())
+            }
+            .accessibilityLabel(L10n.Settings.scrollToNewest)
+            .padding()
         }
     }
 }
@@ -252,29 +271,49 @@ struct FilterChip: View {
 
 // MARK: - View Model
 
-class LogViewerViewModel: ObservableObject {
+@MainActor
+final class LogViewerViewModel: ObservableObject {
+    /// Newest first.
     @Published private(set) var logEntries: [LogEntry] = []
-    @Published private(set) var isLoading = false
+    @Published private(set) var isLoading = true
     
-    private var loadGeneration = 0
+    private nonisolated static let maxEntries = 5000
     
-    /// Loads the newest entries at or above `minimumLevel` (app + background upload).
+    /// Loads the newest entries at or above `minimumLevel` (app + background upload),
+    /// then adds new ones every second until the task is cancelled.
     /// Filtering at load keeps lower levels from crowding matches out of the limit.
-    func refreshLogs(minimumLevel: LogLevel) {
-        loadGeneration += 1
-        let generation = loadGeneration
+    func follow(minimumLevel: LogLevel) async {
         isLoading = true
+        var (entries, cursor) = await Self.load(after: LogCursor(), level: minimumLevel)
+        guard !Task.isCancelled else { return }
+        logEntries = entries.reversed()
+        isLoading = false
         
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let entries = LogService.shared.getAllMergedLogEntries(level: minimumLevel, limit: 5000)
-            
-            DispatchQueue.main.async {
-                // A newer request supersedes this one.
-                guard let self, generation == self.loadGeneration else { return }
-                self.logEntries = entries
-                self.isLoading = false
+        while (try? await Task.sleep(for: .seconds(1))) != nil {
+            (entries, cursor) = await Self.load(after: cursor, level: minimumLevel)
+            guard !Task.isCancelled else { return }
+            if !entries.isEmpty {
+                logEntries = Self.merge(entries, into: logEntries)
             }
         }
+    }
+    
+    private static func load(after cursor: LogCursor, level: LogLevel) async -> ([LogEntry], LogCursor) {
+        await Task.detached(priority: .userInitiated) {
+            var cursor = cursor
+            let entries = LogService.shared.mergedLogEntries(after: &cursor, level: level, limit: maxEntries)
+            return (entries, cursor)
+        }.value
+    }
+    
+    /// Puts chronological `added` entries in front of the newest-first `current` ones.
+    nonisolated static func merge(_ added: [LogEntry], into current: [LogEntry]) -> [LogEntry] {
+        var merged = added.reversed() + current
+        // The two logs are read separately, so one can deliver an entry late.
+        if let oldest = added.first, let newest = current.first, oldest.timestamp < newest.timestamp {
+            merged.sort { $0.timestamp > $1.timestamp }
+        }
+        return Array(merged.prefix(maxEntries))
     }
 }
 

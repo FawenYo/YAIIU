@@ -359,7 +359,6 @@ struct VideoControlsOverlay: View {
     @State private var hideTimer: Timer?
     @State private var timeObserver: Any?
     @State private var playbackRate: Float = 1.0
-    @State private var showSpeedPicker: Bool = false
     
     private let skipInterval: TimeInterval = 5
     private let availableSpeeds: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
@@ -405,11 +404,6 @@ struct VideoControlsOverlay: View {
                 // Bottom bar with progress and time
                 bottomControlsBar
             }
-            
-            // Speed picker overlay
-            if showSpeedPicker {
-                speedPickerOverlay
-            }
         }
         .opacity(isVisible ? 1 : 0)
         .animation(.easeInOut(duration: 0.2), value: isVisible)
@@ -425,11 +419,7 @@ struct VideoControlsOverlay: View {
             }
         }
         .onChange(of: isVisible) { _, visible in
-            if visible {
-                scheduleHide()
-            } else {
-                showSpeedPicker = false
-            }
+            if visible { scheduleHide() }
         }
     }
     
@@ -439,25 +429,27 @@ struct VideoControlsOverlay: View {
         HStack {
             Spacer()
             
-            // Speed button
-            Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    showSpeedPicker.toggle()
+            Menu {
+                Picker(L10n.PhotoDetail.speed, selection: Binding(
+                    get: { playbackRate },
+                    set: { setPlaybackRate($0) }
+                )) {
+                    ForEach(availableSpeeds, id: \.self) { speed in
+                        Text(verbatim: formatSpeed(speed)).tag(speed)
+                    }
                 }
-                cancelHideTimer()
             } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "speedometer")
-                        .font(.system(size: 14, weight: .medium))
-                    Text(formatSpeed(playbackRate))
-                        .font(.system(size: 13, weight: .semibold))
-                }
-                .foregroundColor(.white)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(.ultraThinMaterial.opacity(0.8))
-                .clipShape(Capsule())
+                Label(formatSpeed(playbackRate), systemImage: "speedometer")
+                    .labelStyle(.titleAndIcon)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 36)
+                    .background(.ultraThinMaterial, in: Capsule())
             }
+            .environment(\.colorScheme, .dark)
+            .accessibilityLabel(L10n.PhotoDetail.speed)
+            .accessibilityValue(formatSpeed(playbackRate))
             
             // AirPlay button
             AirPlayButton()
@@ -482,6 +474,7 @@ struct VideoControlsOverlay: View {
                     .frame(width: 60, height: 60)
                     .contentShape(Circle())
             }
+            .accessibilityLabel(L10n.PhotoDetail.skipBack)
             
             // Play/Pause
             Button {
@@ -493,7 +486,9 @@ struct VideoControlsOverlay: View {
                     .foregroundColor(.white)
                     .frame(width: 72, height: 72)
                     .contentShape(Circle())
+                    .contentTransition(.symbolEffect(.replace))
             }
+            .accessibilityLabel(isPlaying ? L10n.PhotoDetail.pause : L10n.PhotoDetail.play)
             
             // Skip forward
             Button {
@@ -506,6 +501,7 @@ struct VideoControlsOverlay: View {
                     .frame(width: 60, height: 60)
                     .contentShape(Circle())
             }
+            .accessibilityLabel(L10n.PhotoDetail.skipForward)
         }
     }
     
@@ -574,47 +570,16 @@ struct VideoControlsOverlay: View {
             )
         }
         .frame(height: 24)
-    }
-    
-    // MARK: - Speed Picker
-    
-    private var speedPickerOverlay: some View {
-        VStack(spacing: 0) {
-            ForEach(availableSpeeds, id: \.self) { speed in
-                Button {
-                    setPlaybackRate(speed)
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        showSpeedPicker = false
-                    }
-                    scheduleHide()
-                } label: {
-                    HStack {
-                        Text(formatSpeed(speed))
-                            .font(.system(size: 15, weight: speed == playbackRate ? .semibold : .regular))
-                        
-                        Spacer()
-                        
-                        if speed == playbackRate {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 14, weight: .semibold))
-                        }
-                    }
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                }
-                
-                if speed != availableSpeeds.last {
-                    Divider()
-                        .background(Color.white.opacity(0.2))
-                }
+        .accessibilityElement()
+        .accessibilityLabel(L10n.PhotoDetail.position)
+        .accessibilityValue(formatTime(currentTime))
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: skipForward()
+            case .decrement: skipBackward()
+            @unknown default: break
             }
         }
-        .frame(width: 140)
-        .background(.ultraThinMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .shadow(color: .black.opacity(0.3), radius: 10, y: 4)
-        .position(x: UIScreen.main.bounds.width - 90, y: 140)
     }
     
     // MARK: - Actions
@@ -663,7 +628,7 @@ struct VideoControlsOverlay: View {
     private func scheduleHide() {
         hideTimer?.invalidate()
         hideTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: false) { _ in
-            if isPlaying && !showSpeedPicker {
+            if isPlaying && !UIAccessibility.isVoiceOverRunning {
                 withAnimation {
                     isVisible = false
                 }
@@ -690,13 +655,7 @@ struct VideoControlsOverlay: View {
     }
     
     private func formatSpeed(_ rate: Float) -> String {
-        if rate == 1.0 {
-            return "1×"
-        } else if rate == floor(rate) {
-            return String(format: "%.0f×", rate)
-        } else {
-            return String(format: "%.2g×", rate)
-        }
+        "\(rate.formatted())×"
     }
 }
 
@@ -779,8 +738,19 @@ struct PhotoDetailView: View {
     @State private var fileSize: Int64?
     @State private var horizontalOffset: CGFloat = 0
     @State private var hasNavigated: Bool = false
+    /// Adjacent photos keyed by step (-1 previous, 1 next), shown while swiping.
+    @State private var neighborPreviews: [Int: NeighborPreview] = [:]
+    @State private var neighborRequestIDs: [PHImageRequestID] = []
+    @State private var isPaging = false
     @State private var currentDragMode: DragMode = .none
     
+    private struct NeighborPreview {
+        let assetIdentifier: String
+        let image: UIImage
+    }
+
+    private static let pageSpacing: CGFloat = 20
+
     private enum DragMode {
         case none
         case horizontal
@@ -885,18 +855,32 @@ struct PhotoDetailView: View {
                     photoContent(geometry: geometry)
                         .offset(y: computedPhotoOffset(for: geometry))
                         .offset(offset)
+
+                    ForEach([-1, 1], id: \.self) { step in
+                        neighborPreview(step, pageWidth: geometry.size.width)
+                    }
+                    .offset(y: computedPhotoOffset(for: geometry))
                 } else {
                     ProgressView()
                         .scaleEffect(1.5)
                         .tint(.white)
                 }
                 
-                closeButton
+                topBar
                 
                 infoPanelView(geometry: geometry)
             }
         }
         .statusBar(hidden: true)
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape, dismissViewer)
+        .accessibilityAction(named: L10n.PhotoDetail.previous) {
+            if canNavigateToPrevious { showNeighbor(-1) }
+        }
+        .accessibilityAction(named: L10n.PhotoDetail.next) {
+            if canNavigateToNext { showNeighbor(1) }
+        }
         .onAppear {
             photoLibraryManager.requireIdentifierSnapshotsForChanges()
             loadAssetAtCurrentIndex()
@@ -971,6 +955,7 @@ struct PhotoDetailView: View {
                 || updatedAsset.modificationDate != previousAsset.modificationDate
             if updatedIndex != currentIndex {
                 currentIndex = updatedIndex
+                loadNeighborPreviews()
             }
             if wasEdited {
                 // Fetch result change details report content/metadata edits even
@@ -1001,6 +986,7 @@ struct PhotoDetailView: View {
     // MARK: - Drag Handling
     
     private func handleUIKitDragChanged(translation: CGPoint, panelHeight: CGFloat) {
+        guard !isPaging else { return }
         let dx = translation.x
         let dy = translation.y
         
@@ -1020,7 +1006,9 @@ struct PhotoDetailView: View {
         // Track the finger 1:1; a fixed short range moved the panel faster than the drag.
         switch currentDragMode {
         case .horizontal:
-            horizontalOffset = dx
+            // Resist at the first and last photo instead of revealing nothing.
+            let hasNeighbor = dx > 0 ? canNavigateToPrevious : canNavigateToNext
+            horizontalOffset = hasNeighbor ? dx : dx * 0.3
         case .openPanel:
             infoPanelProgress = max(0, min(1, -dy / panelHeight))
         case .closePanel:
@@ -1033,7 +1021,8 @@ struct PhotoDetailView: View {
         }
     }
     
-    private func handleUIKitDragEnded(translation: CGPoint, velocity: CGPoint) {
+    private func handleUIKitDragEnded(translation: CGPoint, velocity: CGPoint, pageWidth: CGFloat) {
+        guard !isPaging else { return }
         let horizontalTranslation = translation.x
         let verticalTranslation = translation.y
         let horizontalVelocity = velocity.x
@@ -1046,11 +1035,8 @@ struct PhotoDetailView: View {
         case .horizontal:
             let shouldNavigate = abs(horizontalTranslation) > horizontalSwipeThreshold || abs(horizontalVelocity) > 300
             if shouldNavigate {
-                if horizontalTranslation > 0 || horizontalVelocity > 300 {
-                    navigateToPrevious()
-                } else {
-                    navigateToNext()
-                }
+                let showsPrevious = horizontalTranslation > 0 || horizontalVelocity > 300
+                navigate(by: showsPrevious ? -1 : 1, pageWidth: pageWidth)
             } else {
                 withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
                     horizontalOffset = 0
@@ -1072,9 +1058,7 @@ struct PhotoDetailView: View {
         case .dismiss:
             let shouldDismiss = dragProgress > 0.5 || verticalVelocity > 500
             if shouldDismiss {
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.9)) {
-                    isPresented = false
-                }
+                dismissViewer()
             } else {
                 withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
                     offset = .zero
@@ -1108,34 +1092,97 @@ struct PhotoDetailView: View {
         isNavigationIndexReady && currentIndex < totalCount - 1
     }
     
-    private func navigateToPrevious() {
-        guard canNavigateToPrevious else {
+    private func navigate(by step: Int, pageWidth: CGFloat) {
+        guard step < 0 ? canNavigateToPrevious : canNavigateToNext else {
             withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { horizontalOffset = 0 }
             return
         }
-        hasNavigated = true
-        withAnimation(.easeOut(duration: 0.2)) { horizontalOffset = UIScreen.main.bounds.width }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-            if canNavigateToPrevious { currentIndex -= 1 }
-            horizontalOffset = 0
+        isPaging = true
+        withAnimation(.easeOut(duration: 0.22)) {
+            horizontalOffset = -CGFloat(step) * (pageWidth + Self.pageSpacing)
+        } completion: {
+            isPaging = false
+            showNeighbor(step)
         }
     }
-    
-    private func navigateToNext() {
-        guard canNavigateToNext else {
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { horizontalOffset = 0 }
-            return
-        }
+
+    /// Swaps to the adjacent asset in one update, starting from the preview that
+    /// just slid in so the page never flashes black.
+    private func showNeighbor(_ step: Int) {
+        horizontalOffset = 0
+        // The library can change while the page is still sliding.
+        guard step < 0 ? canNavigateToPrevious : canNavigateToNext else { return }
         hasNavigated = true
-        withAnimation(.easeOut(duration: 0.2)) { horizontalOffset = -UIScreen.main.bounds.width }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-            if canNavigateToNext { currentIndex += 1 }
-            horizontalOffset = 0
+        let preview = neighborPreviews[step]
+        cleanupCurrentAsset()
+        resetAssetStates()
+        currentIndex += step
+        loadAssetAtCurrentIndex()
+        if let preview, preview.assetIdentifier == currentAsset?.localIdentifier {
+            fullImage = preview.image
+        }
+    }
+
+    private func loadNeighborPreviews() {
+        cancelNeighborRequests()
+        neighborPreviews = [:]
+        guard isNavigationIndexReady else { return }
+        let contentGeneration = assetContentGeneration
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .opportunistic
+        options.resizeMode = .fast
+        // Swiping must not start iCloud downloads for photos that may never be opened.
+        options.isNetworkAccessAllowed = false
+        // Half the screen's pixels is enough for a moving image and a quarter of the memory.
+        let side = Self.screenImageDimension / 2
+
+        for step in [-1, 1] {
+            let index = currentIndex + step
+            guard index >= 0, index < totalCount,
+                  let asset = photoLibraryManager.asset(at: resolveActualIndex(index)) else { continue }
+            let identifier = asset.localIdentifier
+            let requestID = PHImageManager.default().requestImage(
+                for: asset,
+                targetSize: CGSize(width: side, height: side),
+                contentMode: .aspectFit,
+                options: options
+            ) { image, _ in
+                guard let image else { return }
+                Task { @MainActor in
+                    guard self.assetContentGeneration == contentGeneration else { return }
+                    self.neighborPreviews[step] = NeighborPreview(assetIdentifier: identifier, image: image)
+                }
+            }
+            neighborRequestIDs.append(requestID)
+        }
+    }
+
+    private func cancelNeighborRequests() {
+        neighborRequestIDs.forEach(PHImageManager.default().cancelImageRequest)
+        neighborRequestIDs = []
+    }
+
+    private func dismissViewer() {
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.9)) {
+            isPresented = false
         }
     }
     
     // MARK: - Content Views
     
+    @ViewBuilder
+    private func neighborPreview(_ step: Int, pageWidth: CGFloat) -> some View {
+        if horizontalOffset * CGFloat(step) < 0, let preview = neighborPreviews[step] {
+            Image(uiImage: preview.image)
+                .resizable()
+                .scaledToFit()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .offset(x: horizontalOffset + CGFloat(step) * (pageWidth + Self.pageSpacing))
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
     @ViewBuilder
     private func photoContent(geometry: GeometryProxy) -> some View {
         if let asset = currentAsset {
@@ -1168,9 +1215,12 @@ struct PhotoDetailView: View {
                     handleUIKitDragChanged(translation: translation, panelHeight: infoPanelHeight(for: geometry))
                 },
                 onDragEnded: { translation, velocity in
-                    handleUIKitDragEnded(translation: translation, velocity: velocity)
+                    handleUIKitDragEnded(translation: translation, velocity: velocity, pageWidth: geometry.size.width)
                 }
             )
+            .accessibilityElement()
+            .accessibilityLabel(asset.creationDate.map(formatDateTime) ?? L10n.PhotoGrid.itemPhoto)
+            .accessibilityAddTraits(.isImage)
             .onChange(of: scale) { _, newScale in
                 guard newScale > 1.05, !didRequestZoomResolution,
                       max(asset.pixelWidth, asset.pixelHeight) > Int(Self.screenImageDimension) else { return }
@@ -1237,7 +1287,7 @@ struct PhotoDetailView: View {
                             handleUIKitDragChanged(translation: translation, panelHeight: infoPanelHeight(for: geometry))
                         },
                         onDragEnded: { translation, velocity in
-                            handleUIKitDragEnded(translation: translation, velocity: velocity)
+                            handleUIKitDragEnded(translation: translation, velocity: velocity, pageWidth: geometry.size.width)
                         }
                     )
                     .aspectRatio(aspectRatio, contentMode: .fit)
@@ -1286,26 +1336,37 @@ struct PhotoDetailView: View {
         }
     }
     
-    private var closeButton: some View {
+    private var topBar: some View {
         VStack {
-            HStack {
-                Spacer()
-                Button {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.9)) {
-                        isPresented = false
+            // Leading edge: a portrait video has its own controls on the trailing edge.
+            HStack(spacing: 10) {
+                topBarButton(L10n.PhotoDetail.close, symbol: "xmark", action: dismissViewer)
+                topBarButton(L10n.PhotoDetail.info, symbol: "info") {
+                    withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
+                        infoPanelProgress = isInfoPanelVisible ? 0 : 1
                     }
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 28))
-                        .foregroundStyle(.white.opacity(0.9), .black.opacity(0.4))
-                        .shadow(color: .black.opacity(0.3), radius: 2, x: 0, y: 1)
                 }
-                .padding(.trailing, 16)
-                .padding(.top, 8)
+                Spacer()
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
             Spacer()
         }
-        .opacity(isInfoPanelVisible ? 0.5 : 1.0)
+        .environment(\.colorScheme, .dark)
+        .opacity(1 - dragProgress)
+    }
+
+    private func topBarButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .floatingCapsule()
+        .accessibilityLabel(title)
     }
     
     // MARK: - Info Panel
@@ -1388,15 +1449,19 @@ struct PhotoDetailView: View {
             VStack(alignment: .leading, spacing: 4) {
                 if let date = currentAsset?.creationDate {
                     Text(formatDateTime(date))
-                        .font(.system(size: 17, weight: .medium))
+                        .font(.body.weight(.medium))
                         .foregroundColor(.primary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
                 }
                 Text(fileName.map { ($0 as NSString).deletingPathExtension } ?? L10n.PhotoDetail.fileNameUnknown)
-                    .font(.system(size: 15))
+                    .font(.subheadline)
                     .foregroundColor(.secondary)
                     .lineLimit(1)
+                if let status = currentAsset.flatMap({ HashManager.shared.syncStatusCache[$0.localIdentifier] }) {
+                    Label(status.localizedTitle, systemImage: status.symbolName)
+                        .font(.subheadline)
+                        .foregroundStyle(status == .uploaded ? Color.green : Color.secondary)
+                        .padding(.top, 2)
+                }
             }
             .infoCardRow()
             
@@ -1404,13 +1469,13 @@ struct PhotoDetailView: View {
                 Divider()
                 HStack {
                     Text(cameraText ?? "")
-                        .font(.system(size: 17))
+                        .font(.body)
                         .foregroundColor(.primary)
                         .lineLimit(1)
                     Spacer()
                     if let badge {
                         Text(badge)
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.caption.weight(.medium))
                             .foregroundColor(.secondary)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
@@ -1430,12 +1495,12 @@ struct PhotoDetailView: View {
             Divider()
             VStack(alignment: .leading, spacing: 4) {
                 Text(lensSummary ?? L10n.PhotoDetail.noLensInfo)
-                    .font(.system(size: 16))
+                    .font(.callout)
                     .foregroundColor(.secondary)
                     .lineLimit(1)
                     .redacted(reason: isExifLoaded ? [] : .placeholder)
                 Text(fileMetadataString)
-                    .font(.system(size: 16))
+                    .font(.callout)
                     .foregroundColor(.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
@@ -1450,7 +1515,7 @@ struct PhotoDetailView: View {
                         Divider().frame(height: 18)
                     }
                     Text(item)
-                        .font(.system(size: 14))
+                        .font(.footnote)
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
@@ -1482,7 +1547,10 @@ struct PhotoDetailView: View {
     }
     
     private func formatDateTime(_ date: Date) -> String {
-        date.formatted(.dateTime.year().month(.wide).day().weekday(.wide).hour().minute())
+        date.formatted(
+            .dateTime.year().month(.wide).day().weekday(.wide).hour().minute()
+                .locale(LanguageManager.shared.locale)
+        )
     }
     
     private func formatFileSize(_ bytes: Int64) -> String {
@@ -1503,6 +1571,7 @@ struct PhotoDetailView: View {
             loadFullImage(for: asset, maxDimension: Self.screenImageDimension)
         }
         loadMetadata(for: asset)
+        loadNeighborPreviews()
         // The panel stays open across navigation, so the new asset needs its
         // place and EXIF details right away.
         if isInfoPanelVisible {
@@ -1517,6 +1586,7 @@ struct PhotoDetailView: View {
         // photos that are no longer shown.
         panelMetadataTask?.cancel()
         panelMetadataTask = nil
+        cancelNeighborRequests()
         if let requestID = imageRequestID {
             PHImageManager.default().cancelImageRequest(requestID)
             imageRequestID = nil
@@ -1850,7 +1920,7 @@ struct LocationMapView: View {
             
             HStack(spacing: 6) {
                 Text(locationName ?? formatCoordinates(coordinate))
-                    .font(.system(size: 16))
+                    .font(.callout)
                     .foregroundColor(.accentColor)
                     .lineLimit(1)
                 Image(systemName: "chevron.right")
@@ -1865,6 +1935,10 @@ struct LocationMapView: View {
         .onTapGesture {
             openInMaps()
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(locationName ?? formatCoordinates(coordinate))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { openInMaps() }
     }
     
     @ViewBuilder

@@ -274,14 +274,20 @@ private final class DragSelectionGesture: NSObject, UIGestureRecognizerDelegate 
 
 // MARK: - Photo Grid Collection View
 
-/// Square cells in a fixed number of columns, sized from the current width.
+enum PhotoGridMetrics {
+    /// Three columns on a portrait iPhone; wider layouts add columns instead of
+    /// stretching the cells.
+    static func columnCount(forWidth width: CGFloat) -> Int {
+        max(3, Int(width / 130))
+    }
+}
+
+/// Square cells whose column count and size follow the current width.
 private final class SquareGridLayout: UICollectionViewFlowLayout {
-    let columnCount: Int
     let spacing: CGFloat
     let horizontalPadding: CGFloat
 
-    init(columnCount: Int, spacing: CGFloat, horizontalPadding: CGFloat) {
-        self.columnCount = columnCount
+    init(spacing: CGFloat, horizontalPadding: CGFloat) {
         self.spacing = spacing
         self.horizontalPadding = horizontalPadding
         super.init()
@@ -294,6 +300,7 @@ private final class SquareGridLayout: UICollectionViewFlowLayout {
 
     override func prepare() {
         if let collectionView {
+            let columnCount = PhotoGridMetrics.columnCount(forWidth: collectionView.bounds.width)
             let usable = collectionView.bounds.width - horizontalPadding * 2 - spacing * CGFloat(columnCount - 1)
             let scale = collectionView.traitCollection.displayScale
             // Round down to whole pixels so rounding never wraps the last column.
@@ -315,7 +322,6 @@ private struct PhotoGridCollectionView<Cell: View>: UIViewRepresentable {
     /// Changes when the grid must return to the top (filter change, manual refresh).
     let resetToken: UUID
     let isSelectionMode: Bool
-    let columnCount: Int
     let spacing: CGFloat
     let horizontalPadding: CGFloat
     let cell: (Int) -> Cell
@@ -328,9 +334,7 @@ private struct PhotoGridCollectionView<Cell: View>: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
     func makeUIView(context: Context) -> UICollectionView {
-        let layout = SquareGridLayout(
-            columnCount: columnCount, spacing: spacing, horizontalPadding: horizontalPadding
-        )
+        let layout = SquareGridLayout(spacing: spacing, horizontalPadding: horizontalPadding)
         let collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
         collectionView.backgroundColor = .clear
         collectionView.alwaysBounceVertical = true
@@ -447,32 +451,16 @@ private final class PhotoGridCell: UICollectionViewCell {
 
 // MARK: - Date Formatting
 
+@MainActor
 private enum DateFormatting {
-    static let monthDayFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.setLocalizedDateFormatFromTemplate("MMMMd")
-        return formatter
-    }()
-    
-    static let fullDateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.setLocalizedDateFormatFromTemplate("yyyyMMMMd")
-        return formatter
-    }()
-    
     static func formatSectionDate(_ date: Date) -> String {
         let calendar = Calendar.current
-        let now = Date()
-        
-        if calendar.isDateInToday(date) {
-            return L10n.PhotoGrid.sectionToday
-        } else if calendar.isDateInYesterday(date) {
-            return L10n.PhotoGrid.sectionYesterday
-        } else if calendar.isDate(date, equalTo: now, toGranularity: .year) {
-            return monthDayFormatter.string(from: date)
-        } else {
-            return fullDateFormatter.string(from: date)
-        }
+        if calendar.isDateInToday(date) { return L10n.PhotoGrid.sectionToday }
+        if calendar.isDateInYesterday(date) { return L10n.PhotoGrid.sectionYesterday }
+
+        var style = Date.FormatStyle.dateTime.month(.wide).day()
+        if !calendar.isDate(date, equalTo: Date(), toGranularity: .year) { style = style.year() }
+        return date.formatted(style.locale(LanguageManager.shared.locale))
     }
 }
 
@@ -556,7 +544,6 @@ struct PhotoGridView: View {
     @StateObject private var dragState = DragSelectionState()
     @State private var gridContainerWidth: CGFloat = 0
     
-    private static let columnCount = 3
     private static let gridSpacing: CGFloat = 2
     private static let gridHorizontalPadding: CGFloat = 1
     
@@ -565,12 +552,12 @@ struct PhotoGridView: View {
     /// Point side of one square cell; nil until the container is measured.
     private var gridCellSide: CGFloat? {
         guard gridContainerWidth > 0 else { return nil }
-        let spacing = CGFloat(Self.columnCount - 1) * Self.gridSpacing
-        let usable = gridContainerWidth - Self.gridHorizontalPadding * 2 - spacing
-        return max(1, usable / CGFloat(Self.columnCount))
+        let columnCount = CGFloat(PhotoGridMetrics.columnCount(forWidth: gridContainerWidth))
+        let usable = gridContainerWidth - Self.gridHorizontalPadding * 2 - (columnCount - 1) * Self.gridSpacing
+        return max(1, usable / columnCount)
     }
 
-    /// One pixel size for the uniform three-column grid, used by both visible
+    /// One pixel size for the uniform grid, used by both visible
     /// thumbnail requests and PhotoKit preheating/cancellation.
     private var thumbnailTargetSize: CGSize {
         guard let gridCellSide else { return ThumbnailCache.defaultTargetSize }
@@ -679,15 +666,16 @@ struct PhotoGridView: View {
                     ToolbarItemGroup(placement: .bottomBar) {
                         if isSelectionMode {
                             Button(L10n.PhotoGrid.selectAllNotUploaded) {
-                                selectAllNotUploaded()
+                                collectNotUploaded(thenUpload: false)
                             }
                             .disabled(hashManager.isProcessing || isSelectingAll || !canSelectDisplayedPhotos)
 
                             Spacer()
 
                             Button(L10n.PhotoGrid.upload(selectedAssets.count)) {
-                                showingUploadConfirmation = true
+                                upload(selectedAssets)
                             }
+                            .fontWeight(.semibold)
                             .disabled(selectedAssets.isEmpty || isSelectingAll)
                         }
                     }
@@ -695,10 +683,10 @@ struct PhotoGridView: View {
                 .alert(L10n.PhotoGrid.confirmTitle, isPresented: $showingUploadConfirmation) {
                     Button(L10n.PhotoGrid.confirmCancel, role: .cancel) { }
                     Button(L10n.PhotoGrid.confirmUpload) {
-                        uploadSelectedPhotos()
+                        collectNotUploaded(thenUpload: true)
                     }
                 } message: {
-                    Text(L10n.PhotoGrid.confirmMessage(selectedAssets.count))
+                    Text(L10n.PhotoGrid.confirmMessage(displayCount))
                 }
             }
             .navigationViewStyle(.stack)
@@ -993,7 +981,7 @@ struct PhotoGridView: View {
                         Text(getProcessingStatusText())
                     }
                 }
-                    .font(.system(size: 12).monospacedDigit())
+                    .font(.footnote.monospacedDigit())
                     .foregroundColor(.secondary)
                     .lineLimit(1)
 
@@ -1162,6 +1150,10 @@ struct PhotoGridView: View {
                     // Scroll content under the tab bar, as SwiftUI's ScrollView did;
                     // the collection view insets its content for the safe area.
                     .ignoresSafeArea(.container, edges: .bottom)
+                    .overlay { emptyStateView }
+                    .overlay(alignment: .bottom) { backupPrompt }
+                    .sensoryFeedback(.selection, trigger: selectedAssets.count)
+                    .sensoryFeedback(.impact, trigger: isSelectionMode) { _, isSelecting in isSelecting }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
             .task(id: hashManager.isProcessing) {
@@ -1198,10 +1190,11 @@ struct PhotoGridView: View {
     @State private var visibleDisplayIndices: Set<Int> = []
     @State private var isScrolledPastFirstRow = false
     
-    /// Navigation title: hidden in selection mode, shows date when scrolled, default title otherwise
+    /// Navigation title: selection count, date when scrolled, default title otherwise
     private var navigationTitle: String {
         if isSelectionMode {
-            return ""
+            return selectedAssets.isEmpty
+                ? L10n.PhotoGrid.selectItems : L10n.PhotoGrid.selectedCount(selectedAssets.count)
         }
         if isScrolledPastFirstRow, !currentVisibleDate.isEmpty {
             return currentVisibleDate
@@ -1214,7 +1207,6 @@ struct PhotoGridView: View {
             itemCount: displayCount,
             resetToken: gridResetToken,
             isSelectionMode: isSelectionMode,
-            columnCount: Self.columnCount,
             spacing: Self.gridSpacing,
             horizontalPadding: Self.gridHorizontalPadding,
             cell: { displayIndex in
@@ -1320,10 +1312,110 @@ struct PhotoGridView: View {
         }
     }
     
+    // MARK: - Empty States
+
+    private var showsEmptyState: Bool {
+        guard displayCount == 0, !isFilterLoading, !photoLibraryManager.isLoading,
+              photoLibraryManager.fetchResult != nil else { return false }
+        // Never claim everything is backed up while that is still being checked.
+        guard currentFilter == .notUploaded else { return true }
+        return filteredFetchResult != nil && !hashManager.isProcessing && !isSyncing
+            && !uploadManager.isUploading && !waitingForPostUploadRefresh
+    }
+
+    @ViewBuilder
+    private var emptyStateView: some View {
+        if showsEmptyState {
+            Group {
+                switch currentFilter {
+                case .all:
+                    ContentUnavailableView(
+                        L10n.PhotoGrid.emptyLibraryTitle,
+                        systemImage: "photo.on.rectangle",
+                        description: Text(L10n.PhotoGrid.emptyLibraryMessage)
+                    )
+                case .notUploaded:
+                    ContentUnavailableView(
+                        L10n.PhotoGrid.emptyNotUploadedTitle,
+                        systemImage: "checkmark.icloud",
+                        description: Text(L10n.PhotoGrid.emptyNotUploadedMessage)
+                    )
+                case .favorites:
+                    ContentUnavailableView(
+                        L10n.PhotoGrid.emptyFavoritesTitle,
+                        systemImage: "heart",
+                        description: Text(L10n.PhotoGrid.emptyFavoritesMessage)
+                    )
+                case .album:
+                    ContentUnavailableView(L10n.PhotoGrid.emptyAlbumTitle, systemImage: "rectangle.stack")
+                }
+            }
+            // Pull-to-refresh belongs to the grid underneath.
+            .allowsHitTesting(false)
+        }
+    }
+
+    // MARK: - Backup Prompt
+
+    /// Trustworthy number of items left to upload, nil while it is unknown,
+    /// zero, or already being worked on.
+    private var backupPromptCount: Int? {
+        guard !isSelectionMode, canPresentNotUploadedCount, uploadManager.uploadQueue.isEmpty,
+              let count = cachedNotUploadedCount, count > 0 else { return nil }
+        return count
+    }
+
+    /// Floats over the grid so its arrival never shifts the photos.
+    private var backupPrompt: some View {
+        ZStack {
+            if let count = backupPromptCount {
+                if currentFilter == .all {
+                    Button {
+                        applyFilter(.notUploaded)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: PhotoSyncStatus.notUploaded.symbolName)
+                                .foregroundStyle(.tint)
+                            Text(L10n.PhotoGrid.notUploadedCount(count))
+                                .monospacedDigit()
+                            Image(systemName: "chevron.forward")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 18)
+                        .frame(minHeight: 46)
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .floatingCapsule()
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                } else if currentFilter == .notUploaded, displayCount > 0 {
+                    Button {
+                        showingUploadConfirmation = true
+                    } label: {
+                        Label(L10n.PhotoGrid.uploadAll(displayCount), systemImage: "arrow.up")
+                            .fontWeight(.semibold)
+                            .monospacedDigit()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.large)
+                    .disabled(isSelectingAll)
+                    .shadow(color: .black.opacity(0.2), radius: 10, y: 3)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+        }
+        .padding(.bottom, 12)
+        .animation(.snappy, value: backupPromptCount == nil)
+    }
+
     private var filterIndicatorView: some View {
         HStack(spacing: 8) {
             Image(systemName: currentFilter.iconName)
-                .foregroundColor(.orange)
+                .foregroundStyle(.tint)
+                .accessibilityHidden(true)
             Text(currentFilter == .album ? (selectedAlbum?.title ?? L10n.PhotoGrid.filterAlbum) : currentFilter.localizedTitle)
                 .font(.subheadline)
                 .lineLimit(1)
@@ -1354,10 +1446,12 @@ struct PhotoGridView: View {
             } label: {
                 Image(systemName: "xmark.circle.fill")
                     .foregroundColor(.secondary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
+            .accessibilityLabel(L10n.PhotoGrid.filterClear)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.leading, 16)
         .background(Color(.systemGray6))
     }
 
@@ -1392,8 +1486,10 @@ struct PhotoGridView: View {
             }
         } label: {
             Image(systemName: currentFilter == .all ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
-                .foregroundColor(currentFilter == .all ? .primary : .orange)
+                .foregroundStyle(currentFilter == .all ? Color.primary : Color.accentColor)
         }
+        .accessibilityLabel(L10n.PhotoGrid.filterButton)
+        .accessibilityValue(currentFilter.localizedTitle)
     }
 
     private var albumPickerSheet: some View {
@@ -1950,20 +2046,11 @@ struct PhotoGridView: View {
     
     
     private var requestPermissionView: some View {
-        VStack(spacing: 20) {
-            Image(systemName: "photo.on.rectangle")
-                .font(.system(size: 60))
-                .foregroundColor(.gray)
-            
-            Text(L10n.PhotoGrid.permissionTitle)
-                .font(.headline)
-            
+        ContentUnavailableView {
+            Label(L10n.PhotoGrid.permissionTitle, systemImage: "photo.on.rectangle")
+        } description: {
             Text(L10n.PhotoGrid.permissionMessage)
-                .font(.subheadline)
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal)
-            
+        } actions: {
             Button(L10n.PhotoGrid.permissionGrant) {
                 photoLibraryManager.requestAuthorization()
             }
@@ -1972,20 +2059,11 @@ struct PhotoGridView: View {
     }
     
     private var deniedPermissionView: some View {
-        VStack(spacing: 20) {
-            Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 60))
-                .foregroundColor(.orange)
-            
-            Text(L10n.PhotoGrid.permissionDeniedTitle)
-                .font(.headline)
-            
+        ContentUnavailableView {
+            Label(L10n.PhotoGrid.permissionDeniedTitle, systemImage: "lock")
+        } description: {
             Text(L10n.PhotoGrid.permissionDeniedMessage)
-                .font(.subheadline)
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal)
-            
+        } actions: {
             Button(L10n.PhotoGrid.permissionOpenSettings) {
                 if let settingsURL = URL(string: UIApplication.openSettingsURLString) {
                     UIApplication.shared.open(settingsURL)
@@ -2042,7 +2120,9 @@ struct PhotoGridView: View {
         selectedAssets = next
     }
     
-    private func selectAllNotUploaded() {
+    /// Collects every displayed item that is not on the server, then either
+    /// selects or uploads the result.
+    private func collectNotUploaded(thenUpload: Bool) {
         let statusCache = hashManager.syncStatusCache
         guard canSelectDisplayedPhotos, !isSelectingAll,
               let fetchResult = currentFilter == .all
@@ -2098,11 +2178,13 @@ struct PhotoGridView: View {
                 guard !Task.isCancelled else { return }
                 let displayedFetch = self.currentFilter == .all
                     ? self.photoLibraryManager.fetchResult : self.filteredFetchResult
-                if self.currentFilter == selectedFilter &&
-                   displayedFetch === fetchResult && self.isSelectionMode {
+                self.isSelectingAll = false
+                guard self.currentFilter == selectedFilter, displayedFetch === fetchResult else { return }
+                if thenUpload {
+                    self.upload(ids)
+                } else if self.isSelectionMode {
                     self.selectedAssets = ids
                 }
-                self.isSelectingAll = false
             }
         }
     }
@@ -2116,11 +2198,11 @@ struct PhotoGridView: View {
         }
     }
     
-    private func uploadSelectedPhotos() {
-        // Selected identifiers are stable across PhotoKit generations; resolve
+    private func upload(_ identifiers: Set<String>) {
+        // Identifiers are stable across PhotoKit generations; resolve
         // them against the CURRENT library when the upload actually begins.
-        guard !selectedAssets.isEmpty else { return }
-        let identifiersToUpload = Array(selectedAssets)
+        guard !identifiers.isEmpty else { return }
+        let identifiersToUpload = Array(identifiers)
         let manager = uploadManager
 
         // End this selection session immediately. The PhotoKit fetch below may
@@ -2224,6 +2306,25 @@ private struct PhotoGridItemView: View {
     @State private var observedAssetIdentifier: String?
     @State private var observedContentRevision: PhotoAssetContentRevision?
     
+    private var isSelected: Bool {
+        asset.map { selectedAssets.contains($0.localIdentifier) } ?? false
+    }
+
+    /// `Text` defers date formatting until assistive technology asks for it.
+    private var accessibilityTitle: Text {
+        guard let asset else { return Text(verbatim: "") }
+        let kind = Text(verbatim: asset.mediaType == .video ? L10n.PhotoGrid.itemVideo : L10n.PhotoGrid.itemPhoto)
+        guard let date = asset.creationDate else { return kind }
+        let style = Date.FormatStyle(date: .long, time: .shortened).locale(LanguageManager.shared.locale)
+        return kind + Text(verbatim: ", ") + Text(date, format: style)
+    }
+
+    private var accessibilityStatus: Text {
+        guard let asset else { return Text(verbatim: "") }
+        let status = (statusCache[asset.localIdentifier] ?? .pending).localizedTitle
+        return Text(verbatim: asset.isFavorite ? "\(status), \(L10n.PhotoGrid.itemFavorite)" : status)
+    }
+
     var body: some View {
         Group {
             if let asset = asset {
@@ -2231,7 +2332,7 @@ private struct PhotoGridItemView: View {
                 
                 PhotoThumbnailView(
                     asset: asset,
-                    isSelected: selectedAssets.contains(asset.localIdentifier),
+                    isSelected: isSelected,
                     isSelectionMode: isSelectionMode,
                     syncStatus: statusCache[asset.localIdentifier] ?? .pending,
                     namespace: namespace,
@@ -2244,11 +2345,15 @@ private struct PhotoGridItemView: View {
                 // filter change. Never reuse the previous photo's @State image.
                 .id(asset.localIdentifier)
             } else {
-                Rectangle()
-                    .fill(Color.gray.opacity(0.3))
+                Color(.secondarySystemFill)
             }
         }
         .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityTitle)
+        .accessibilityValue(accessibilityStatus)
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { onEvent(.tap) }
         .onTapGesture {
             onEvent(.tap)
         }

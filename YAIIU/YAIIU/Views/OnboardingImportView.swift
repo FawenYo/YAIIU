@@ -17,260 +17,131 @@ struct OnboardingImportView: View {
     @State private var alertMessage = ""
     
     var body: some View {
-        NavigationView {
-            VStack(spacing: 24) {
-                // Header
-                headerSection
-                
-                Spacer()
-                
-                // Main content
-                if importResult != nil {
-                    importResultSection
-                } else if isImporting {
-                    importingSection
-                } else if let validation = validationResult, validation.isValid {
-                    fileSelectedSection(validation)
-                } else {
-                    optionsSection
-                }
-                
-                Spacer()
-                
-                // Bottom buttons
-                bottomButtonsSection
+        SetupScreen(
+            step: 3,
+            symbol: symbolName,
+            symbolColor: symbolColor,
+            title: titleText,
+            message: messageText
+        ) {
+            if let importResult {
+                importResultSection(importResult)
+            } else if isImporting {
+                importingSection
+            } else {
+                fileSection
             }
-            .padding()
-            .navigationBarHidden(true)
-            .sheet(isPresented: $isShowingFilePicker) {
-                DocumentPicker(fileURL: $selectedFileURL)
-            }
-            .onChange(of: selectedFileURL) { _, newURL in
-                if let url = newURL {
-                    validateSelectedFile(url)
-                }
-            }
-            .alert(alertTitle, isPresented: $showingAlert) {
-                Button(L10n.Import.alertOk, role: .cancel) { }
-            } message: {
-                Text(alertMessage)
-            }
-        }
-    }
-    
-    // MARK: - View Components
-    
-    private var headerSection: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "square.and.arrow.down.on.square")
-                .font(.system(size: 60))
-                .foregroundColor(.blue)
-            
-            Text(L10n.Onboarding.title)
-                .font(.title)
-                .fontWeight(.bold)
-                .multilineTextAlignment(.center)
-            
-            Text(L10n.Onboarding.description)
-                .font(.body)
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal)
-        }
-        .padding(.top, 40)
-    }
-    
-    private var optionsSection: some View {
-        VStack(spacing: 20) {
-            // Import option
-            Button {
-                isShowingFilePicker = true
-            } label: {
-                HStack {
-                    Image(systemName: "doc.badge.plus")
-                        .font(.title2)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(L10n.Onboarding.importButton)
-                            .fontWeight(.semibold)
-                        Text(L10n.Onboarding.importDescription)
-                            .font(.caption)
-                            .foregroundColor(.white.opacity(0.8))
-                    }
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                }
-                .padding()
-                .frame(maxWidth: .infinity)
-                .background(Color.blue)
-                .foregroundColor(.white)
-                .cornerRadius(12)
-            }
-            
-            // Error message if validation failed
-            if let validation = validationResult, !validation.isValid {
-                HStack {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundColor(.orange)
-                    Text(validation.errorMessage ?? L10n.Import.validationFailed)
-                        .font(.caption)
-                        .foregroundColor(.orange)
-                }
-                .padding(.horizontal)
-            }
-        }
-        .padding(.horizontal)
-    }
-    
-    private func fileSelectedSection(_ validation: (isValid: Bool, recordCount: Int, errorMessage: String?)) -> some View {
-        VStack(spacing: 20) {
-            // File info
-            if let url = selectedFileURL {
-                HStack {
-                    Image(systemName: "doc.fill")
-                        .foregroundColor(.blue)
-                    Text(url.lastPathComponent)
-                        .font(.subheadline)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer()
-                    Button {
-                        isShowingFilePicker = true
-                    } label: {
-                        Text(L10n.Onboarding.changeFile)
-                            .font(.caption)
-                            .foregroundColor(.blue)
-                    }
-                }
-                .padding()
-                .background(Color(.systemGray6))
-                .cornerRadius(10)
-            }
-            
-            // Validation success
-            HStack {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundColor(.green)
-                Text(L10n.Onboarding.validationSuccess(validation.recordCount))
-                    .font(.subheadline)
-            }
-            .padding()
-            .frame(maxWidth: .infinity)
-            .background(Color.green.opacity(0.1))
-            .cornerRadius(10)
-            
-            // Import button
-            Button {
-                performImport()
-            } label: {
-                HStack {
-                    Image(systemName: "square.and.arrow.down")
-                    Text(L10n.Onboarding.startImport)
-                        .fontWeight(.semibold)
-                }
-                .frame(maxWidth: .infinity)
-                .padding()
-                .background(Color.green)
-                .foregroundColor(.white)
-                .cornerRadius(12)
-            }
-        }
-        .padding(.horizontal)
-    }
-    
-    private var importingSection: some View {
-        VStack(spacing: 20) {
-            ProgressView()
-                .scaleEffect(1.5)
-            
-            Text(L10n.Import.importImporting)
-                .font(.headline)
-            
-            if importProgress.total > 0 {
-                VStack(spacing: 8) {
-                    ProgressView(value: Double(importProgress.current), total: Double(importProgress.total))
-                        .progressViewStyle(LinearProgressViewStyle())
-                    
-                    Text(L10n.Import.importProgress(importProgress.current, importProgress.total))
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-                .padding(.horizontal, 40)
-            }
-        }
-    }
-    
-    private var importResultSection: some View {
-        VStack(spacing: 20) {
-            if let result = importResult {
-                Image(systemName: result.errorMessage == nil ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                    .font(.system(size: 50))
-                    .foregroundColor(result.errorMessage == nil ? .green : .orange)
-                
-                Text(result.errorMessage == nil ? L10n.Import.resultSuccess : L10n.Import.resultError)
-                    .font(.headline)
-                
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text(L10n.Import.resultImportedRecords)
-                            .foregroundColor(.secondary)
-                        Spacer()
-                        Text(L10n.Import.validationRecords(result.importedRecords))
-                            .fontWeight(.semibold)
-                    }
-                    
-                    HStack {
-                        Text(L10n.Import.resultAlreadyOnServer)
-                            .foregroundColor(.secondary)
-                        Spacer()
-                        Text(L10n.Import.validationRecords(result.alreadyOnServer))
-                            .foregroundColor(.blue)
-                            .fontWeight(.semibold)
-                    }
-                }
-                .padding()
-                .background(Color(.systemGray6))
-                .cornerRadius(10)
-                
-                if result.alreadyOnServer > 0 {
-                    Text(L10n.Import.resultTip)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .multilineTextAlignment(.center)
-                }
-            }
-        }
-        .padding(.horizontal)
-    }
-    
-    private var bottomButtonsSection: some View {
-        VStack(spacing: 12) {
+        } actions: {
             if importResult != nil {
-                // Continue button after import
-                Button {
-                    completeOnboarding()
-                } label: {
-                    Text(L10n.Onboarding.continue_)
-                        .fontWeight(.semibold)
-                        .frame(maxWidth: .infinity)
-                        .padding()
-                        .background(Color.blue)
-                        .foregroundColor(.white)
-                        .cornerRadius(12)
+                PrimaryButton(title: L10n.Onboarding.continue_, action: completeOnboarding)
+            } else if !isImporting {
+                if validationResult?.isValid == true {
+                    PrimaryButton(title: L10n.Onboarding.startImport, action: performImport)
+                } else {
+                    PrimaryButton(title: L10n.Onboarding.importButton) { isShowingFilePicker = true }
                 }
-            } else if !isImporting && validationResult?.isValid != true {
-                // Skip button
-                Button {
-                    completeOnboarding()
-                } label: {
-                    Text(L10n.Onboarding.skip)
-                        .foregroundColor(.secondary)
-                }
-                .padding(.bottom, 20)
+                Button(L10n.Onboarding.skip, action: completeOnboarding)
+                    .frame(minHeight: 44)
             }
         }
-        .padding(.horizontal)
+        .animation(.default, value: isImporting)
+        .sheet(isPresented: $isShowingFilePicker) {
+            DocumentPicker(fileURL: $selectedFileURL)
+        }
+        .onChange(of: selectedFileURL) { _, newURL in
+            if let url = newURL {
+                validateSelectedFile(url)
+            }
+        }
+        .alert(alertTitle, isPresented: $showingAlert) {
+            Button(L10n.Import.alertOk, role: .cancel) { }
+        } message: {
+            Text(alertMessage)
+        }
     }
-    
+
+    // MARK: - View Components
+
+    private var symbolName: String {
+        guard let importResult else { return "square.and.arrow.down.on.square" }
+        return importResult.errorMessage == nil ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+    }
+
+    private var symbolColor: Color {
+        guard let importResult else { return .accentColor }
+        return importResult.errorMessage == nil ? .green : .orange
+    }
+
+    private var titleText: String {
+        if let importResult {
+            return importResult.errorMessage == nil ? L10n.Import.resultSuccess : L10n.Import.resultError
+        }
+        return isImporting ? L10n.Import.importImporting : L10n.Onboarding.title
+    }
+
+    private var messageText: String {
+        if let importResult, importResult.errorMessage == nil { return L10n.Import.resultTip }
+        return L10n.Onboarding.description
+    }
+
+    @ViewBuilder
+    private var fileSection: some View {
+        if let validationResult {
+            VStack(alignment: .leading, spacing: 12) {
+                if validationResult.isValid, let selectedFileURL {
+                    HStack {
+                        Label(selectedFileURL.lastPathComponent, systemImage: "doc.fill")
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        Button(L10n.Onboarding.changeFile) { isShowingFilePicker = true }
+                    }
+                    Label {
+                        Text(L10n.Onboarding.validationSuccess(validationResult.recordCount))
+                    } icon: {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    }
+                    .foregroundStyle(.secondary)
+                } else {
+                    InlineMessage(
+                        text: validationResult.errorMessage ?? L10n.Import.validationFailed,
+                        kind: .warning
+                    )
+                }
+            }
+            .font(.subheadline)
+            .cardBackground()
+        }
+    }
+
+    private var importingSection: some View {
+        VStack(spacing: 8) {
+            if importProgress.total > 0 {
+                ProgressView(value: Double(importProgress.current), total: Double(importProgress.total))
+                Text(L10n.Import.importProgress(importProgress.current, importProgress.total))
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            } else {
+                ProgressView()
+                    .controlSize(.large)
+            }
+        }
+    }
+
+    private func importResultSection(_ result: ImmichSQLiteImporter.ImportResult) -> some View {
+        VStack(spacing: 12) {
+            LabeledContent(
+                L10n.Import.resultImportedRecords,
+                value: L10n.Import.validationRecords(result.importedRecords)
+            )
+            LabeledContent(
+                L10n.Import.resultAlreadyOnServer,
+                value: L10n.Import.validationRecords(result.alreadyOnServer)
+            )
+        }
+        .cardBackground()
+    }
+
     // MARK: - Actions
     
     private func validateSelectedFile(_ url: URL) {
@@ -291,14 +162,14 @@ struct OnboardingImportView: View {
         let wasProcessing = hashManager.isProcessing
         if wasProcessing {
             hashManager.stopProcessing()
-            // Wait a moment for the processing to stop
-            Thread.sleep(forTimeInterval: 0.5)
         }
         
         isImporting = true
         importProgress = (0, 0)
         
-        DispatchQueue.global(qos: .userInitiated).async {
+        // Give a stopped hash run a moment to finish without freezing the UI.
+        let delay: DispatchTimeInterval = wasProcessing ? .milliseconds(500) : .seconds(0)
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delay) {
             let hasAccess = url.startAccessingSecurityScopedResource()
             
             let result = ImmichSQLiteImporter.shared.importFromFile(fileURL: url) { current, total in

@@ -11,7 +11,7 @@
 // MARK: - Login View
 "login.title" = "YAIIU";
 "login.subtitle" = "사진을 Immich 서버에 업로드";
-"login.serverURL" = "서버 URL (외부)";
+"login.serverURL" = "서버 URL";
 "login.serverURL.placeholder" = "예: https://immich.example.com";
 "login.internalServerURL" = "내부 서버 URL";
 "login.internalServerURL.placeholder" = "예: http://192.168.1.100:2283";
@@ -25,12 +25,8 @@
 "login.apiKey.placeholder" = "API 키를 입력하세요";
 "login.button" = "로그인";
 "login.button.connecting" = "연결 중...";
-"login.error.title" = "연결 오류";
 "login.error.invalidApiKey" = "API 키를 확인할 수 없습니다. API 키가 올바른지 확인하세요";
-"login.error.connectionFailed" = "서버에 연결할 수 없습니다: %@";
-"login.error.ok" = "확인";
-"login.backgroundUploadNote.title" = "💡 iOS 26.1+ 백그라운드 업로드 안내";
-"login.backgroundUploadNote.message" = "iOS 26.1 이상에서 백그라운드 업로드 기능을 사용하려면 immich-proxy를 별도로 배포해야 합니다.";
+"login.backgroundUploadNote.message" = "iOS 26.1 이상에서 백그라운드 업로드를 사용하려면 서버에 immich-proxy가 필요합니다.";
 "login.backgroundUploadNote.learnMore" = "자세히 알아보기";
 "login.backgroundUploadNote.link" = "https://github.com/FawenYo/YAIIU/blob/main/immich-proxy/README.md";
 "login.reLoginNotice.title" = "다시 로그인 필요";
@@ -52,7 +48,6 @@
 "settings.edit" = "편집";
 "settings.save" = "저장";
 "settings.cancel" = "취소";
-"settings.apiKey" = "API 키";
 "settings.internalNetworkSettings" = "내부 네트워크 설정";
 "settings.wifiSSID" = "WiFi 네트워크 이름";
 "settings.wifiSSID.placeholder" = "예: HomeWiFi";
@@ -82,7 +77,7 @@
 "settings.exportDatabase" = "데이터베이스 내보내기";
 "settings.logout" = "로그아웃";
 "settings.logout.confirm.title" = "로그아웃 확인";
-"settings.logout.confirm.message" = "로그아웃하시겠습니까?";
+"settings.logout.confirm.message" = "백그라운드 업로드가 중지됩니다. 이 기기와 서버의 사진에는 영향이 없습니다.";
 "settings.logout.cancel" = "취소";
 "settings.logs" = "로그";
 "settings.logCount" = "로그 항목";
@@ -96,8 +91,7 @@
 "settings.appVersion" = "버전";
 "settings.searchLogs" = "로그 검색...";
 "settings.filterAll" = "전체";
-"settings.refreshLogs" = "새로고침";
-"settings.scrollToBottom" = "맨 아래로 스크롤";
+"settings.scrollToNewest" = "최신 로그로 이동";
 "settings.noLogsAvailable" = "로그가 없습니다";
 "settings.logCategory" = "카테고리";
 "settings.logLevel" = "로그 레벨";
@@ -155,11 +149,8 @@
 "uploadProgress.empty.title" = "업로드 중인 항목 없음";
 "uploadProgress.empty.message" = "사진을 선택하고 업로드를 탭하여 시작하세요";
 "uploadProgress.empty.success" = "%d개 항목 업로드 완료";
-"uploadProgress.overall" = "업로드 진행";
 "uploadProgress.uploading" = "업로드 중...";
 "uploadProgress.paused" = "일시 정지됨";
-"uploadProgress.files" = "(%d/%d 파일)";
-"uploadProgress.fileCount" = "%d개 파일";
 "uploadProgress.video" = "동영상";
 
 // MARK: - Upload Item Status
@@ -202,7 +193,7 @@
 "import.result.importedRecords" = "성공적으로 가져옴:";
 "import.result.alreadyOnServer" = "이미 서버에 있음:";
 "import.result.skippedRecords" = "건너뛴 레코드:";
-"import.result.tip" = "💡 이미 서버에 있는 사진/동영상은 다시 업로드되지 않습니다";
+"import.result.tip" = "서버에 이미 있는 항목은 다시 업로드되지 않습니다.";
 "import.alert.ok" = "확인";
 "import.alert.importFailed" = "가져오기 실패";
 
@@ -251,8 +242,6 @@
 "initialSetup.completedDescription" = "서버 데이터가 성공적으로 동기화되었습니다";
 "initialSetup.failed" = "동기화 실패";
 "initialSetup.failedDescription" = "동기화 중 오류가 발생했습니다";
-"initialSetup.syncedAssets" = "동기화된 자산";
-"initialSetup.continue" = "계속";
 "initialSetup.retry" = "다시 시도";
 "initialSetup.skip" = "나중에";
 "initialSetup.fetchedAssets" = "%d개 자산 가져옴";
@@ -300,3 +289,60 @@
 "language.de" = "Deutsch";
 "language.fr" = "Français";
 "language.system" = "시스템 설정 따름";
+
+// MARK: - Friendly Errors
+"errors.offline" = "오프라인 상태입니다. 인터넷 연결을 확인한 후 다시 시도하세요.";
+"errors.hostNotFound" = "서버를 찾을 수 없습니다. 주소에 오타가 없는지 확인하세요.";
+"errors.unreachable" = "서버가 응답하지 않습니다. 서버가 실행 중이고 현재 네트워크에서 접속할 수 있는지 확인하세요.";
+"errors.certificate" = "보안 연결을 설정할 수 없습니다. 서버의 HTTPS 인증서를 확인하세요.";
+"errors.invalidAddress" = "유효한 서버 주소가 아닙니다.";
+"errors.notImmich" = "이 주소에서 Immich 서버를 찾을 수 없습니다.";
+"errors.credentials" = "이메일 또는 비밀번호가 올바르지 않습니다.";
+"errors.sessionExpired" = "세션이 만료되었습니다. 로그아웃한 후 다시 로그인하세요.";
+"errors.fileTooLarge" = "파일이 서버의 업로드 한도보다 큽니다.";
+"errors.server" = "서버에 문제가 발생했습니다(오류 %d).";
+
+// MARK: - Sync Status
+"syncStatus.pending" = "아직 확인되지 않음";
+"syncStatus.checking" = "확인 중";
+"syncStatus.notUploaded" = "업로드되지 않음";
+"syncStatus.uploaded" = "업로드됨";
+"syncStatus.error" = "확인할 수 없음";
+
+// MARK: - Shared Additions
+"login.showPassword" = "비밀번호 표시";
+"login.hidePassword" = "비밀번호 숨기기";
+"onboarding.step" = "%d단계/총 %d단계";
+"photoGrid.selectItems" = "항목 선택";
+"photoGrid.selectedCount" = "%d개 선택됨";
+"photoGrid.filter.button" = "필터";
+"photoGrid.filter.clear" = "필터 지우기";
+"photoGrid.notUploadedCount" = "업로드 안 됨 %d개";
+"photoGrid.uploadAll" = "모두 업로드 (%d)";
+"photoGrid.empty.library.title" = "사진 또는 비디오 없음";
+"photoGrid.empty.library.message" = "이 기기의 사진과 비디오가 여기에 표시됩니다.";
+"photoGrid.empty.notUploaded.title" = "모두 백업됨";
+"photoGrid.empty.notUploaded.message" = "사진과 비디오가 모두 Immich 서버에 있습니다.";
+"photoGrid.empty.favorites.title" = "즐겨찾기 없음";
+"photoGrid.empty.favorites.message" = "사진 앱에서 즐겨찾기한 항목이 여기에 표시됩니다.";
+"photoGrid.empty.album.title" = "앨범이 비어 있음";
+"photoGrid.item.photo" = "사진";
+"photoGrid.item.video" = "비디오";
+"photoGrid.item.favorite" = "즐겨찾기";
+"uploadProgress.count" = "%d/%d";
+"uploadProgress.failedCount" = "%d개를 업로드할 수 없음";
+"uploadProgress.retry" = "다시 시도";
+"uploadProgress.clear" = "대기열 지우기";
+"uploadProgress.clear.message" = "사진은 이 기기에 그대로 남습니다. 언제든지 다시 업로드할 수 있습니다.";
+"uploadProgress.more" = "더 보기";
+"settings.advanced" = "고급";
+"photoDetail.close" = "닫기";
+"photoDetail.info" = "정보";
+"photoDetail.next" = "다음";
+"photoDetail.previous" = "이전";
+"photoDetail.play" = "재생";
+"photoDetail.pause" = "일시 정지";
+"photoDetail.skipBack" = "5초 뒤로";
+"photoDetail.skipForward" = "5초 앞으로";
+"photoDetail.speed" = "재생 속도";
+"photoDetail.position" = "재생 위치";

@@ -83,7 +83,7 @@ struct ImportDatabaseView: View {
         VStack(alignment: .leading, spacing: 12) {
             Label(L10n.Import.instructionTitle, systemImage: "info.circle.fill")
                 .font(.headline)
-                .foregroundColor(.blue)
+                .foregroundColor(.accentColor)
             
             Text(L10n.Import.instructionDescription)
                 .font(.subheadline)
@@ -126,23 +126,20 @@ struct ImportDatabaseView: View {
             Button {
                 isShowingFilePicker = true
             } label: {
-                HStack {
-                    Image(systemName: "doc.badge.plus")
-                        .font(.title2)
-                    Text(selectedFileURL == nil ? L10n.Import.selectFile : L10n.Import.reselectFile)
-                        .fontWeight(.medium)
-                }
-                .frame(maxWidth: .infinity)
-                .padding()
-                .background(Color.blue)
-                .foregroundColor(.white)
-                .cornerRadius(10)
+                Label(
+                    selectedFileURL == nil ? L10n.Import.selectFile : L10n.Import.reselectFile,
+                    systemImage: "doc.badge.plus"
+                )
+                .fontWeight(.semibold)
+                .frame(maxWidth: .infinity, minHeight: 32)
             }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
             
             if let url = selectedFileURL {
                 HStack {
                     Image(systemName: "doc.fill")
-                        .foregroundColor(.blue)
+                        .foregroundColor(.accentColor)
                     Text(url.lastPathComponent)
                         .font(.subheadline)
                         .lineLimit(1)
@@ -191,7 +188,7 @@ struct ImportDatabaseView: View {
         VStack(alignment: .leading, spacing: 12) {
             Label(L10n.Import.statisticsTitle, systemImage: "chart.bar.fill")
                 .font(.headline)
-                .foregroundColor(.purple)
+                .foregroundColor(.primary)
             
             LazyVGrid(columns: [
                 GridItem(.flexible()),
@@ -254,11 +251,11 @@ struct ImportDatabaseView: View {
                 
                 HStack {
                     Image(systemName: "checkmark.icloud.fill")
-                        .foregroundColor(.blue)
+                        .foregroundColor(.accentColor)
                     Text(L10n.Import.resultAlreadyOnServer)
                         .foregroundColor(.secondary)
                     Text(L10n.Import.validationRecords(result.alreadyOnServer))
-                        .foregroundColor(.blue)
+                        .foregroundColor(.accentColor)
                         .fontWeight(.semibold)
                 }
                 
@@ -292,27 +289,11 @@ struct ImportDatabaseView: View {
     
     private var importButton: some View {
         VStack(spacing: 12) {
-            Button {
-                performImport()
-            } label: {
-                HStack {
-                    if isImporting {
-                        ProgressView()
-                            .progressViewStyle(CircularProgressViewStyle(tint: .white))
-                            .scaleEffect(0.8)
-                    } else {
-                        Image(systemName: "square.and.arrow.down")
-                    }
-                    Text(isImporting ? L10n.Import.importImporting : L10n.Import.importButton)
-                        .fontWeight(.medium)
-                }
-                .frame(maxWidth: .infinity)
-                .padding()
-                .background(isImporting ? Color.gray : Color.green)
-                .foregroundColor(.white)
-                .cornerRadius(10)
-            }
-            .disabled(isImporting)
+            PrimaryButton(
+                title: isImporting ? L10n.Import.importImporting : L10n.Import.importButton,
+                isLoading: isImporting,
+                action: performImport
+            )
             
             if isImporting && importProgress.total > 0 {
                 VStack(spacing: 8) {
@@ -325,7 +306,7 @@ struct ImportDatabaseView: View {
                     
                     Text("\(Int(Double(importProgress.current) / Double(importProgress.total) * 100))%")
                         .font(.headline)
-                        .foregroundColor(.blue)
+                        .foregroundColor(.accentColor)
                 }
                 .padding()
                 .background(Color(.systemGray6))
@@ -362,14 +343,14 @@ struct ImportDatabaseView: View {
         let wasProcessing = hashManager.isProcessing
         if wasProcessing {
             hashManager.stopProcessing()
-            // Wait a moment for processing to stop
-            Thread.sleep(forTimeInterval: 0.3)
         }
         
         isImporting = true
         importProgress = (0, 0)
         
-        DispatchQueue.global(qos: .userInitiated).async {
+        // Give a stopped hash run a moment to finish without freezing the UI.
+        let delay: DispatchTimeInterval = wasProcessing ? .milliseconds(300) : .seconds(0)
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delay) {
             let hasAccess = url.startAccessingSecurityScopedResource()
             
             let result = ImmichSQLiteImporter.shared.importFromFile(fileURL: url) { current, total in
@@ -406,7 +387,7 @@ struct StatCard: View {
     let title: String
     let value: String
     let icon: String
-    var color: Color = .blue
+    var color: Color = .accentColor
     
     var body: some View {
         VStack(spacing: 8) {

@@ -67,6 +67,12 @@ struct LogEntry: Identifiable {
     }
 }
 
+/// Marks how far a reader has followed the app and background upload logs.
+struct LogCursor {
+    fileprivate var appendedCount = 0
+    fileprivate var backgroundOffset = 0
+}
+
 // MARK: - Log Service
 
 class LogService {
@@ -75,6 +81,8 @@ class LogService {
     private let osLog = OSLog(subsystem: Bundle.main.bundleIdentifier ?? "com.fawenyo.yaiiu", category: "PhotosUploader")
     
     private var logEntries: [LogEntry] = []
+    /// Entries ever appended, including those already trimmed from `logEntries`.
+    private var appendedCount = 0
     private let logQueue = DispatchQueue(label: "com.fawenyo.yaiiu.logservice", qos: .utility)
     private let maxLogEntries = 10000
     // Trim in chunks so appends past the cap do not memmove the whole array each time.
@@ -139,6 +147,7 @@ class LogService {
     
     private func storeLogEntry(_ entry: LogEntry) {
         logEntries.append(entry)
+        appendedCount += 1
         
         if logEntries.count > maxLogEntries + logEntriesTrimSlack {
             logEntries.removeFirst(logEntries.count - maxLogEntries)
@@ -162,6 +171,7 @@ class LogService {
                 logEntries.append(entry)
             }
         }
+        appendedCount = logEntries.count
     }
     
     private func parseLogLine(_ line: String) -> LogEntry? {
@@ -226,11 +236,12 @@ class LogService {
         return containerURL.appendingPathComponent(backgroundLogFileName)
     }
     
-    /// Read and parse background upload logs from App Group shared container.
+    /// Read and parse background upload logs from App Group shared container,
+    /// starting at `offset` and advancing it.
     /// With a limit, only the newest `limit` entries at or above `level` are parsed.
-    private func loadBackgroundLogs(level: LogLevel?, limit: Int?) -> [LogEntry] {
+    private func loadBackgroundLogs(level: LogLevel?, limit: Int?, from offset: inout Int) -> [LogEntry] {
         guard let logURL = backgroundLogFileURL,
-              let data = try? Data(contentsOf: logURL, options: .mappedIfSafe) else {
+              let data = LogFileWriter.readNewLines(of: logURL, from: &offset) else {
             return []
         }
         
@@ -288,16 +299,23 @@ class LogService {
     }
     
     /// Get all logs merged (app logs + background upload logs), sorted by timestamp
-    func getAllMergedLogEntries(level: LogLevel? = nil, limit: Int? = nil) -> [LogEntry] {
+    func getAllMergedLogEntries() -> [LogEntry] {
+        var cursor = LogCursor()
+        return mergedLogEntries(after: &cursor)
+    }
+    
+    /// Merged entries added since `cursor`, sorted by timestamp; advances the cursor.
+    func mergedLogEntries(after cursor: inout LogCursor, level: LogLevel? = nil, limit: Int? = nil) -> [LogEntry] {
         var allEntries: [LogEntry] = []
         
         // Get main app logs
         logQueue.sync {
-            allEntries.append(contentsOf: logEntries)
+            allEntries.append(contentsOf: logEntries.suffix(appendedCount - cursor.appendedCount))
+            cursor.appendedCount = appendedCount
         }
         
         // Get background upload logs
-        allEntries.append(contentsOf: loadBackgroundLogs(level: level, limit: limit))
+        allEntries.append(contentsOf: loadBackgroundLogs(level: level, limit: limit, from: &cursor.backgroundOffset))
         
         // Sort by timestamp
         allEntries.sort { $0.timestamp < $1.timestamp }

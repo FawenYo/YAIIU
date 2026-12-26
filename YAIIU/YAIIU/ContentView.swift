@@ -11,6 +11,7 @@ struct ContentView: View {
     @EnvironmentObject var settingsManager: SettingsManager
     @EnvironmentObject var uploadManager: UploadManager
     @EnvironmentObject var migrationManager: MigrationManager
+    @ObservedObject private var languageManager = LanguageManager.shared
 
     var body: some View {
         Group {
@@ -28,6 +29,7 @@ struct ContentView: View {
                 LoginView()
             }
         }
+        .environment(\.locale, languageManager.locale)
         .alert(L10n.Login.reLoginNoticeTitle, isPresented: $migrationManager.showReLoginDialog) {
             Button(L10n.Login.reLoginConfirm) {
                 migrationManager.confirmReLogin(settingsManager: settingsManager)
@@ -39,6 +41,7 @@ struct ContentView: View {
 }
 
 struct MainTabView: View {
+    @EnvironmentObject private var uploadManager: UploadManager
     @State private var selectedTab = 0
     @ObservedObject private var languageManager = LanguageManager.shared
     var body: some View {
@@ -53,6 +56,7 @@ struct MainTabView: View {
                 .tabItem {
                     Label(L10n.Tab.upload, systemImage: "arrow.up.circle")
                 }
+                .badge(uploadManager.totalCount - uploadManager.completedCount)
                 .tag(1)
             
             SettingsView()
@@ -62,7 +66,6 @@ struct MainTabView: View {
                 .tag(2)
         }
         .id(languageManager.currentLanguage)
-
     }
 }
 
@@ -112,14 +115,7 @@ struct SettingsView: View {
     @EnvironmentObject var settingsManager: SettingsManager
     @EnvironmentObject var uploadManager: UploadManager
     @State private var showingLogoutAlert = false
-    @State private var showingImportView = false
-    @State private var showingClearLogsAlert = false
-    @State private var hashCacheStats: (total: Int, checked: Int, onServer: Int) = (0, 0, 0)
-    @State private var logFileSize: String = "0 KB"
-    @State private var logCount: Int = 0
-    @State private var logLevel = SharedSettings.shared.logLevel
-    @State private var exportedLogURL: URL?
-    @State private var exportedDatabaseURL: URL?
+    @State private var onServerCount = 0
     @State private var backgroundUploadEnabled = false
     @State private var backgroundUploadLoading = false
     @State private var backgroundUploadError: String?
@@ -142,7 +138,7 @@ struct SettingsView: View {
     }
     
     var body: some View {
-        NavigationView {
+        NavigationStack {
             List {
                 if photoLibraryManager.foregroundBaselineProgress != nil {
                     Section {
@@ -151,112 +147,17 @@ struct SettingsView: View {
                             .listRowBackground(Color.clear)
                     }
                 }
-                Section(header: Text(L10n.Settings.serverInfo)) {
-                    // Network Settings - shows current status and allows editing
-                    NavigationLink(destination: NetworkSettingsView()) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(L10n.Settings.networkSettings)
-                                HStack(spacing: 4) {
-                                    Image(systemName: isUsingInternalNetwork ? "house.fill" : "globe")
-                                        .font(.caption)
-                                    Text(isUsingInternalNetwork ? L10n.Settings.usingInternalNetwork : L10n.Settings.usingExternalNetwork)
-                                        .font(.caption)
-                                }
-                                .foregroundColor(isUsingInternalNetwork ? .green : .blue)
-                            }
-                            Spacer()
-                            Text(currentServerURL)
-                                .foregroundColor(.secondary)
-                                .lineLimit(1)
-                                .font(.caption)
-                        }
-                    }
-                    
-                    HStack {
-                        Text(L10n.Settings.apiKey)
-                        Spacer()
-                        Text(String(repeating: "•", count: min(settingsManager.apiKey.count, 20)))
-                            .foregroundColor(.secondary)
-                    }
-                }
-                
-                Section(header: Text(L10n.Settings.statistics)) {
-                    HStack {
-                        Text(L10n.Settings.uploadedCount)
-                        Spacer()
-                        Text("\(uploadManager.uploadedCount)")
-                            .foregroundColor(.secondary)
-                    }
-                    
-                    HStack {
-                        Text(L10n.Settings.cachedHashCount)
-                        Spacer()
-                        Text("\(hashCacheStats.total)")
-                            .foregroundColor(.secondary)
-                    }
-                    
-                    HStack {
-                        Text(L10n.Settings.confirmedOnCloud)
-                        Spacer()
-                        Text("\(hashCacheStats.onServer)")
-                            .foregroundColor(.secondary)
-                    }
-                }
-                
-                // iOS 26.1+ Background Upload Settings
-                if #available(iOS 26.1, *) {
-                    Section(header: Text(L10n.BackgroundUpload.sectionAutoUpload), footer: Text(L10n.BackgroundUpload.description).font(.caption)) {
-                        Toggle(isOn: $backgroundUploadEnabled) {
-                            HStack {
-                                Image(systemName: "arrow.up.circle.badge.clock")
-                                    .foregroundColor(.blue)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(L10n.BackgroundUpload.title)
-                                        .foregroundColor(.primary)
-                                    Text(backgroundUploadEnabled ? L10n.BackgroundUpload.enabled : L10n.BackgroundUpload.disabled)
-                                        .font(.caption)
-                                        .foregroundColor(backgroundUploadEnabled ? .green : .secondary)
-                                }
-                            }
-                        }
-                        .disabled(backgroundUploadLoading)
-                        .onChange(of: backgroundUploadEnabled) { _, newValue in
-                            toggleBackgroundUpload(enabled: newValue)
-                        }
-                        Toggle(L10n.BackgroundUpload.allowCellular, isOn: Binding(
-                            get: { settingsManager.allowCellularBackgroundUpload },
-                            set: { settingsManager.updateAllowCellularBackgroundUpload($0) }
-                        ))
-                        
-                        if let error = backgroundUploadError {
-                            HStack {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .foregroundColor(.red)
-                                Text(error)
-                                    .font(.caption)
-                                    .foregroundColor(.red)
-                            }
-                        }
 
-                        HStack {
-                            Text(L10n.BackgroundUpload.lastUploadLabel)
-                            Spacer()
-                            if let lastBackgroundUploadDate {
-                                Text(lastBackgroundUploadDate, format: .relative(presentation: .named))
-                                    .foregroundColor(.secondary)
-                            } else {
-                                Text(L10n.BackgroundUpload.neverUploaded)
-                                    .foregroundColor(.secondary)
-                            }
-                        }
-                    }
+                Section(L10n.Settings.statistics) {
+                    LabeledContent(L10n.Settings.confirmedOnCloud, value: onServerCount, format: .number)
+                    LabeledContent(L10n.Settings.uploadedCount, value: uploadManager.uploadedCount, format: .number)
                 }
-                
-                Section(
-                    header: Text(L10n.Settings.albumSyncSection),
-                    footer: Text(L10n.Settings.albumSyncDescription).font(.caption)
-                ) {
+
+                if #available(iOS 26.1, *) {
+                    backgroundUploadSection
+                }
+
+                Section {
                     Toggle(isOn: Binding(
                         get: { settingsManager.syncApplePhotosAlbums },
                         set: { enabled in
@@ -301,158 +202,63 @@ struct SettingsView: View {
                             }
                         }
                     )) {
-                        Label(L10n.Settings.albumSyncTitle, systemImage: "rectangle.stack.badge.plus")
+                        SettingsLabel(title: L10n.Settings.albumSyncTitle, symbol: "rectangle.stack.fill", color: .orange)
                     }
                     if let albumSyncError {
-                        HStack {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundColor(.red)
-                            Text(albumSyncError)
-                                .font(.caption)
-                                .foregroundColor(.red)
-                        }
+                        InlineMessage(text: albumSyncError)
                         Button(L10n.PhotoGrid.permissionOpenSettings) {
                             if let settingsURL = URL(string: UIApplication.openSettingsURLString) {
                                 UIApplication.shared.open(settingsURL)
                             }
                         }
-                        .font(.caption)
                     }
-                }
-
-                Section(header: Text(L10n.Settings.dataManagement)) {
-                    Button(action: {
-                        showingImportView = true
-                    }) {
-                        HStack {
-                            Image(systemName: "square.and.arrow.down")
-                                .foregroundColor(.blue)
-                            Text(L10n.Settings.importImmichData)
-                                .foregroundColor(.primary)
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    
-                    // iCloud ID Sync button
-                    if #available(iOS 16, *) {
-                        CloudIdSyncButton()
-                    }
-
-                    Button(action: {
-                        exportDatabase()
-                    }) {
-                        HStack {
-                            Image(systemName: "square.and.arrow.up")
-                                .foregroundColor(.blue)
-                            Text(L10n.Settings.exportDatabase)
-                                .foregroundColor(.primary)
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                }
-                
-                // Language Settings
-                Section(header: Text(L10n.Settings.languageSection)) {
-                    NavigationLink(destination: LanguageSettingsView()) {
-                        HStack {
-                            Image(systemName: "globe")
-                                .foregroundColor(.blue)
-                            Text(L10n.Settings.language)
-                                .foregroundColor(.primary)
-                            Spacer()
-                            Text(languageManager.currentLanguage.displayName)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                }
-                
-                Section(header: Text(L10n.Settings.logs)) {
-                    Picker(L10n.Settings.logLevel, selection: $logLevel) {
-                        ForEach(LogLevel.allCases, id: \.self) { level in
-                            Text(level.rawValue).tag(level)
-                        }
-                    }
-                    .onChange(of: logLevel) { _, level in
-                        SharedSettings.shared.logLevel = level
-                    }
-                    
-                    HStack {
-                        Text(L10n.Settings.logCount)
-                        Spacer()
-                        Text("\(logCount)")
-                            .foregroundColor(.secondary)
-                    }
-                    
-                    HStack {
-                        Text(L10n.Settings.logFileSize)
-                        Spacer()
-                        Text(logFileSize)
-                            .foregroundColor(.secondary)
-                    }
-                    
-                    NavigationLink(destination: LogViewerView()) {
-                        HStack {
-                            Image(systemName: "doc.text.magnifyingglass")
-                                .foregroundColor(.blue)
-                            Text(L10n.Settings.viewLogs)
-                                .foregroundColor(.primary)
-                        }
-                    }
-                    
-                    Button(action: {
-                        exportLogs()
-                    }) {
-                        HStack {
-                            Image(systemName: "square.and.arrow.up")
-                                .foregroundColor(.blue)
-                            Text(L10n.Settings.exportLogs)
-                                .foregroundColor(.primary)
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    
-                    Button(action: {
-                        showingClearLogsAlert = true
-                    }) {
-                        HStack {
-                            Image(systemName: "trash")
-                                .foregroundColor(.red)
-                            Text(L10n.Settings.clearLogs)
-                                .foregroundColor(.red)
-                        }
-                    }
-                }
-                
-                Section {
-                    Button(action: {
-                        showingLogoutAlert = true
-                    }) {
-                        HStack {
-                            Spacer()
-                            Text(L10n.Settings.logout)
-                                .foregroundColor(.red)
-                            Spacer()
-                        }
-                    }
+                } header: {
+                    Text(L10n.Settings.albumSyncSection)
                 } footer: {
-                    Text("\(L10n.Settings.appVersion): \(BuildInfo.version) (\(BuildInfo.gitSHA))")
+                    Text(L10n.Settings.albumSyncDescription)
+                }
+
+                Section(L10n.Settings.serverInfo) {
+                    NavigationLink(destination: NetworkSettingsView()) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            SettingsLabel(title: L10n.Settings.networkSettings, symbol: "network", color: .green)
+                            Text(verbatim: "\(isUsingInternalNetwork ? L10n.Settings.usingInternalNetwork : L10n.Settings.usingExternalNetwork) · \(currentServerURL)")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                }
+
+                Section {
+                    NavigationLink(destination: LanguageSettingsView()) {
+                        LabeledContent {
+                            Text(languageManager.currentLanguage.displayName)
+                        } label: {
+                            SettingsLabel(title: L10n.Settings.language, symbol: "globe", color: .indigo)
+                        }
+                    }
+                    NavigationLink(destination: AdvancedSettingsView()) {
+                        SettingsLabel(title: L10n.Settings.advanced, symbol: "gearshape.2.fill", color: .gray)
+                    }
+                }
+
+                Section {
+                    Button(L10n.Settings.logout, role: .destructive) {
+                        showingLogoutAlert = true
+                    }
+                    .frame(maxWidth: .infinity)
+                } footer: {
+                    Text(verbatim: "\(L10n.Settings.appVersion) \(BuildInfo.version) (\(BuildInfo.gitSHA))")
                         .frame(maxWidth: .infinity)
                         .multilineTextAlignment(.center)
+                        .padding(.top, 8)
                 }
             }
             .navigationTitle(L10n.Settings.title)
             .onAppear {
-                loadHashCacheStats()
-                loadLogStats()
+                loadServerCount()
                 loadBackgroundUploadStatus()
                 reconcileAlbumSyncState()
             }
@@ -474,79 +280,48 @@ struct SettingsView: View {
             } message: {
                 Text(L10n.Settings.logoutConfirmMessage)
             }
-            .alert(L10n.Settings.clearLogsConfirmTitle, isPresented: $showingClearLogsAlert) {
-                Button(L10n.Settings.clearLogsCancel, role: .cancel) { }
-                Button(L10n.Settings.clearLogs, role: .destructive) {
-                    LogService.shared.clearLogs()
-                    loadLogStats()
-                }
-            } message: {
-                Text(L10n.Settings.clearLogsConfirmMessage)
+        }
+    }
+
+    @available(iOS 26.1, *)
+    private var backgroundUploadSection: some View {
+        Section {
+            Toggle(isOn: $backgroundUploadEnabled) {
+                SettingsLabel(title: L10n.BackgroundUpload.title, symbol: "arrow.up", color: .blue)
             }
-            .sheet(isPresented: $showingImportView) {
-                ImportDatabaseView()
-                    .onDisappear {
-                        loadHashCacheStats()
+            .disabled(backgroundUploadLoading)
+            .onChange(of: backgroundUploadEnabled) { _, newValue in
+                toggleBackgroundUpload(enabled: newValue)
+            }
+
+            if let backgroundUploadError {
+                InlineMessage(text: backgroundUploadError)
+            }
+
+            if backgroundUploadEnabled {
+                Toggle(L10n.BackgroundUpload.allowCellular, isOn: Binding(
+                    get: { settingsManager.allowCellularBackgroundUpload },
+                    set: { settingsManager.updateAllowCellularBackgroundUpload($0) }
+                ))
+
+                LabeledContent(L10n.BackgroundUpload.lastUploadLabel) {
+                    if let lastBackgroundUploadDate {
+                        Text(lastBackgroundUploadDate, format: .relative(presentation: .named))
+                    } else {
+                        Text(L10n.BackgroundUpload.neverUploaded)
                     }
-            }
-            .sheet(item: $exportedLogURL) { url in
-                ShareSheet(activityItems: [url])
-            }
-            .sheet(item: $exportedDatabaseURL) { url in
-                ShareSheet(activityItems: [url])
-            }
-        }
-    }
-    
-    private func loadHashCacheStats() {
-        DatabaseManager.shared.getHashCacheStatsAsync { total, checked, onServer in
-            hashCacheStats = (total, checked, onServer)
-        }
-    }
-    
-    private func loadLogStats() {
-        // Use total log count including background upload logs
-        logCount = LogService.shared.getTotalLogCount()
-        logFileSize = LogService.shared.getLogFileSizeString()
-    }
-    
-    private func exportLogs() {
-        logInfo("User requested log export", category: .app)
-        // Export all merged logs (app + background upload)
-        if let url = LogService.shared.exportAllLogsToFile() {
-            exportedLogURL = url
-        }
-    }
-
-    private func exportDatabase() {
-        logInfo("User requested database export", category: .app)
-        let appGroupIdentifier = "group.com.fawenyo.yaiiu"
-        guard let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier) else {
-            logError("Failed to get app group container for database export", category: .database)
-            return
-        }
-
-        let sourceURL = containerURL.appendingPathComponent("yaiiu.sqlite")
-        guard FileManager.default.fileExists(atPath: sourceURL.path) else {
-            logError("Database file not found at \(sourceURL.path)", category: .database)
-            return
-        }
-
-        SQLiteConnection.shared.dbQueue.async {
-            SQLiteConnection.shared.checkpointWAL()
-
-            let exportURL = FileManager.default.temporaryDirectory.appendingPathComponent("yaiiu-export.sqlite")
-            do {
-                if FileManager.default.fileExists(atPath: exportURL.path) {
-                    try FileManager.default.removeItem(at: exportURL)
                 }
-                try FileManager.default.copyItem(at: sourceURL, to: exportURL)
-                DispatchQueue.main.async {
-                    exportedDatabaseURL = exportURL
-                }
-            } catch {
-                logError("Failed to export database: \(error.localizedDescription)", category: .database)
             }
+        } header: {
+            Text(L10n.BackgroundUpload.sectionAutoUpload)
+        } footer: {
+            Text(L10n.BackgroundUpload.description)
+        }
+    }
+
+    private func loadServerCount() {
+        DatabaseManager.shared.getHashCacheStatsAsync { _, _, onServer in
+            onServerCount = onServer
         }
     }
 
@@ -639,7 +414,7 @@ struct NetworkSettingsView: View {
             Section(header: Text(L10n.Settings.currentStatus)) {
                 HStack {
                     Image(systemName: isUsingInternalNetwork ? "house.fill" : "globe")
-                        .foregroundColor(isUsingInternalNetwork ? .green : .blue)
+                        .foregroundColor(isUsingInternalNetwork ? .green : .accentColor)
                     Text(isUsingInternalNetwork ? L10n.Settings.usingInternalNetwork : L10n.Settings.usingExternalNetwork)
                     Spacer()
                     if let ssid = networkReachability.currentSSID {
@@ -766,22 +541,15 @@ struct NetworkSettingsView: View {
                     .padding(.vertical, 4)
                 }
             }
-            
-            // Save button
-            Section {
-                Button(action: saveSettings) {
-                    HStack {
-                        Spacer()
-                        Text(L10n.Settings.save)
-                            .fontWeight(.semibold)
-                        Spacer()
-                    }
-                }
-                .disabled(externalURL.isEmpty)
-            }
         }
         .navigationTitle(L10n.Settings.networkSettings)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button(L10n.Settings.save, action: saveSettings)
+                    .disabled(ServerAddress.normalized(externalURL).isEmpty)
+            }
+        }
         .onAppear {
             externalURL = settingsManager.serverURL
             internalURL = settingsManager.internalServerURL
@@ -792,37 +560,17 @@ struct NetworkSettingsView: View {
     }
     
     private func saveSettings() {
-        var external = externalURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        var internal_ = internalURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let external = ServerAddress.normalized(externalURL)
+        let internalAddress = ServerAddress.normalized(internalURL)
         let ssid = wifiSSID.trimmingCharacters(in: .whitespacesAndNewlines)
-        
-        // Format external URL
-        if !external.isEmpty {
-            if !external.hasPrefix("http://") && !external.hasPrefix("https://") {
-                external = "https://" + external
-            }
-            if external.hasSuffix("/") {
-                external = String(external.dropLast())
-            }
-        }
-        
-        // Format internal URL
-        if !internal_.isEmpty {
-            if !internal_.hasPrefix("http://") && !internal_.hasPrefix("https://") {
-                internal_ = "http://" + internal_
-            }
-            if internal_.hasSuffix("/") {
-                internal_ = String(internal_.dropLast())
-            }
-        }
-        
+
         // Update external URL if changed
         if external != settingsManager.serverURL && !external.isEmpty {
             settingsManager.updateServerURL(external)
         }
         
         // Update internal network settings
-        settingsManager.updateInternalNetworkSettings(url: internal_, ssid: ssid)
+        settingsManager.updateInternalNetworkSettings(url: internalAddress, ssid: ssid)
         dismiss()
     }
     
@@ -847,11 +595,8 @@ struct CloudIdSyncButton: View {
             }
         }) {
             HStack {
-                Image(systemName: "icloud.and.arrow.up")
-                    .foregroundColor(.blue)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(L10n.CloudIdSync.title)
-                        .foregroundColor(.primary)
                     statusText
                         .font(.caption)
                         .foregroundColor(.secondary)
@@ -911,4 +656,5 @@ struct ShareSheet: UIViewControllerRepresentable {
     ContentView()
         .environmentObject(SettingsManager())
         .environmentObject(UploadManager())
+        .environmentObject(MigrationManager())
 }

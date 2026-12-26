@@ -11,7 +11,7 @@
 // MARK: - Login View
 "login.title" = "YAIIU";
 "login.subtitle" = "將您的照片上傳到 Immich 伺服器";
-"login.serverURL" = "伺服器 URL（外網）";
+"login.serverURL" = "伺服器 URL";
 "login.serverURL.placeholder" = "例如: https://immich.example.com";
 "login.internalServerURL" = "內網伺服器 URL";
 "login.internalServerURL.placeholder" = "例如: http://192.168.1.100:2283";
@@ -25,12 +25,8 @@
 "login.apiKey.placeholder" = "輸入您的 API Key";
 "login.button" = "登入";
 "login.button.connecting" = "連線中...";
-"login.error.title" = "連線錯誤";
 "login.error.invalidApiKey" = "無法驗證 API Key，請確認您的 API Key 是否正確";
-"login.error.connectionFailed" = "無法連接到伺服器: %@";
-"login.error.ok" = "確定";
-"login.backgroundUploadNote.title" = "💡 iOS 26.1+ 背景上傳提示";
-"login.backgroundUploadNote.message" = "如果您使用 iOS 26.1 或更新版本，且想要使用背景上傳功能，需要另外部署 immich-proxy。";
+"login.backgroundUploadNote.message" = "在 iOS 26.1 或以上版本使用背景上傳，需要在伺服器部署 immich-proxy。";
 "login.backgroundUploadNote.learnMore" = "了解更多";
 "login.backgroundUploadNote.link" = "https://github.com/FawenYo/YAIIU/blob/main/immich-proxy/README.md";
 "login.reLoginNotice.title" = "需要重新登入";
@@ -53,7 +49,6 @@
 "settings.edit" = "編輯";
 "settings.save" = "儲存";
 "settings.cancel" = "取消";
-"settings.apiKey" = "API Key";
 "settings.internalNetworkSettings" = "內網設定";
 "settings.wifiSSID" = "WiFi 網路名稱";
 "settings.wifiSSID.placeholder" = "例如: HomeWiFi";
@@ -83,7 +78,7 @@
 "settings.exportDatabase" = "匯出資料庫";
 "settings.logout" = "登出";
 "settings.logout.confirm.title" = "確認登出";
-"settings.logout.confirm.message" = "確定要登出嗎？";
+"settings.logout.confirm.message" = "背景上傳將會停止。這部裝置和伺服器上的照片不受影響。";
 "settings.logout.cancel" = "取消";
 "settings.logs" = "日誌";
 "settings.logCount" = "日誌筆數";
@@ -97,8 +92,7 @@
 "settings.appVersion" = "版本";
 "settings.searchLogs" = "搜尋日誌...";
 "settings.filterAll" = "全部";
-"settings.refreshLogs" = "重新整理";
-"settings.scrollToBottom" = "滾動到底部";
+"settings.scrollToNewest" = "回到最新日誌";
 "settings.noLogsAvailable" = "沒有可用的日誌";
 "settings.logCategory" = "分類";
 "settings.logLevel" = "日誌等級";
@@ -156,11 +150,8 @@
 "uploadProgress.empty.title" = "沒有正在上傳的項目";
 "uploadProgress.empty.message" = "選擇照片後點擊上傳即可開始";
 "uploadProgress.empty.success" = "已成功上傳 %d 個項目";
-"uploadProgress.overall" = "上傳進度";
 "uploadProgress.uploading" = "上傳中...";
 "uploadProgress.paused" = "已暫停";
-"uploadProgress.files" = "(%d/%d 檔案)";
-"uploadProgress.fileCount" = "%d 檔";
 "uploadProgress.video" = "影片";
 
 // MARK: - Upload Item Status
@@ -203,7 +194,7 @@
 "import.result.importedRecords" = "成功匯入：";
 "import.result.alreadyOnServer" = "已在伺服器上：";
 "import.result.skippedRecords" = "跳過記錄：";
-"import.result.tip" = "💡 已在伺服器上的照片/影片將不會再次上傳";
+"import.result.tip" = "伺服器上已有的項目不會再次上傳。";
 "import.alert.ok" = "確定";
 "import.alert.importFailed" = "匯入失敗";
 
@@ -252,8 +243,6 @@
 "initialSetup.completedDescription" = "您的伺服器資料已成功同步";
 "initialSetup.failed" = "同步失敗";
 "initialSetup.failedDescription" = "同步過程中發生錯誤";
-"initialSetup.syncedAssets" = "已同步資源";
-"initialSetup.continue" = "繼續";
 "initialSetup.retry" = "重試";
 "initialSetup.skip" = "稍後再說";
 "initialSetup.fetchedAssets" = "已取得 %d 筆資源";
@@ -301,3 +290,60 @@
 "language.de" = "Deutsch";
 "language.fr" = "Français";
 "language.system" = "跟隨系統";
+
+// MARK: - Friendly Errors
+"errors.offline" = "目前沒有網路連線，請檢查網路後再試一次。";
+"errors.hostNotFound" = "找不到伺服器，請確認網址是否輸入正確。";
+"errors.unreachable" = "伺服器沒有回應，請確認伺服器已啟動，且可從目前的網路連線。";
+"errors.certificate" = "無法建立安全連線，請檢查伺服器的 HTTPS 憑證。";
+"errors.invalidAddress" = "這不是有效的伺服器網址。";
+"errors.notImmich" = "這個網址不是 Immich 伺服器。";
+"errors.credentials" = "電子郵件或密碼不正確。";
+"errors.sessionExpired" = "登入已過期，請登出後重新登入。";
+"errors.fileTooLarge" = "檔案超過伺服器的上傳大小上限。";
+"errors.server" = "伺服器發生問題（錯誤 %d）。";
+
+// MARK: - Sync Status
+"syncStatus.pending" = "尚未檢查";
+"syncStatus.checking" = "檢查中";
+"syncStatus.notUploaded" = "尚未上傳";
+"syncStatus.uploaded" = "已上傳";
+"syncStatus.error" = "無法檢查";
+
+// MARK: - Shared Additions
+"login.showPassword" = "顯示密碼";
+"login.hidePassword" = "隱藏密碼";
+"onboarding.step" = "第 %d 步，共 %d 步";
+"photoGrid.selectItems" = "選擇項目";
+"photoGrid.selectedCount" = "已選擇 %d 個";
+"photoGrid.filter.button" = "篩選";
+"photoGrid.filter.clear" = "清除篩選";
+"photoGrid.notUploadedCount" = "%d 個尚未上傳";
+"photoGrid.uploadAll" = "全部上傳 (%d)";
+"photoGrid.empty.library.title" = "沒有照片或影片";
+"photoGrid.empty.library.message" = "這部裝置上的照片和影片會顯示在這裡。";
+"photoGrid.empty.notUploaded.title" = "全部備份完成";
+"photoGrid.empty.notUploaded.message" = "您的照片和影片都已在 Immich 伺服器上。";
+"photoGrid.empty.favorites.title" = "沒有最愛項目";
+"photoGrid.empty.favorites.message" = "在「照片」App 中加入最愛的項目會顯示在這裡。";
+"photoGrid.empty.album.title" = "這本相簿是空的";
+"photoGrid.item.photo" = "照片";
+"photoGrid.item.video" = "影片";
+"photoGrid.item.favorite" = "最愛";
+"uploadProgress.count" = "%d / %d";
+"uploadProgress.failedCount" = "%d 個無法上傳";
+"uploadProgress.retry" = "再試一次";
+"uploadProgress.clear" = "清除佇列";
+"uploadProgress.clear.message" = "照片仍會保留在這部裝置上，您可以隨時再次上傳。";
+"uploadProgress.more" = "更多";
+"settings.advanced" = "進階";
+"photoDetail.close" = "關閉";
+"photoDetail.info" = "資訊";
+"photoDetail.next" = "下一個";
+"photoDetail.previous" = "上一個";
+"photoDetail.play" = "播放";
+"photoDetail.pause" = "暫停";
+"photoDetail.skipBack" = "倒退 5 秒";
+"photoDetail.skipForward" = "快轉 5 秒";
+"photoDetail.speed" = "播放速度";
+"photoDetail.position" = "播放位置";

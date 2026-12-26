@@ -11,7 +11,7 @@
 // MARK: - Login View
 "login.title" = "YAIIU";
 "login.subtitle" = "Upload your photos to Immich server";
-"login.serverURL" = "Server URL (External)";
+"login.serverURL" = "Server URL";
 "login.serverURL.placeholder" = "e.g.: https://immich.example.com";
 "login.internalServerURL" = "Internal Server URL";
 "login.internalServerURL.placeholder" = "e.g.: http://192.168.1.100:2283";
@@ -25,12 +25,8 @@
 "login.apiKey.placeholder" = "Enter your API Key";
 "login.button" = "Login";
 "login.button.connecting" = "Connecting...";
-"login.error.title" = "Connection Error";
 "login.error.invalidApiKey" = "Unable to validate API Key, please check if your API Key is correct";
-"login.error.connectionFailed" = "Unable to connect to server: %@";
-"login.error.ok" = "OK";
-"login.backgroundUploadNote.title" = "💡 iOS 26.1+ Background Upload Note";
-"login.backgroundUploadNote.message" = "If you are using iOS 26.1 or later and want to use the background upload feature, you need to deploy immich-proxy separately.";
+"login.backgroundUploadNote.message" = "Background upload on iOS 26.1 or later needs immich-proxy on your server.";
 "login.backgroundUploadNote.learnMore" = "Learn More";
 "login.backgroundUploadNote.link" = "https://github.com/FawenYo/YAIIU/blob/main/immich-proxy/README.md";
 "login.reLoginNotice.title" = "Re-login Required";
@@ -53,7 +49,6 @@
 "settings.edit" = "Edit";
 "settings.save" = "Save";
 "settings.cancel" = "Cancel";
-"settings.apiKey" = "API Key";
 "settings.internalNetworkSettings" = "Internal Network Settings";
 "settings.wifiSSID" = "WiFi Network Name";
 "settings.wifiSSID.placeholder" = "e.g.: HomeWiFi";
@@ -83,7 +78,7 @@
 "settings.exportDatabase" = "Export Database";
 "settings.logout" = "Logout";
 "settings.logout.confirm.title" = "Confirm Logout";
-"settings.logout.confirm.message" = "Are you sure you want to logout?";
+"settings.logout.confirm.message" = "Background upload will stop. Photos on this device and on your server are not affected.";
 "settings.logout.cancel" = "Cancel";
 "settings.logs" = "Logs";
 "settings.logCount" = "Log Entries";
@@ -97,8 +92,7 @@
 "settings.appVersion" = "Version";
 "settings.searchLogs" = "Search logs...";
 "settings.filterAll" = "All";
-"settings.refreshLogs" = "Refresh";
-"settings.scrollToBottom" = "Scroll to Bottom";
+"settings.scrollToNewest" = "Scroll to Newest";
 "settings.noLogsAvailable" = "No logs available";
 "settings.logCategory" = "Category";
 "settings.logLevel" = "Log Level";
@@ -156,11 +150,8 @@
 "uploadProgress.empty.title" = "No Items Uploading";
 "uploadProgress.empty.message" = "Select photos and tap upload to start";
 "uploadProgress.empty.success" = "Successfully uploaded %d items";
-"uploadProgress.overall" = "Upload Progress";
 "uploadProgress.uploading" = "Uploading...";
 "uploadProgress.paused" = "Paused";
-"uploadProgress.files" = "(%d/%d files)";
-"uploadProgress.fileCount" = "%d files";
 "uploadProgress.video" = "Video";
 
 // MARK: - Upload Item Status
@@ -203,7 +194,7 @@
 "import.result.importedRecords" = "Successfully imported:";
 "import.result.alreadyOnServer" = "Already on server:";
 "import.result.skippedRecords" = "Skipped records:";
-"import.result.tip" = "💡 Photos/videos already on server will not be uploaded again";
+"import.result.tip" = "Items already on the server won't be uploaded again.";
 "import.alert.ok" = "OK";
 "import.alert.importFailed" = "Import Failed";
 
@@ -252,8 +243,6 @@
 "initialSetup.completedDescription" = "Your server data has been synced successfully";
 "initialSetup.failed" = "Sync Failed";
 "initialSetup.failedDescription" = "An error occurred during sync";
-"initialSetup.syncedAssets" = "Synced Assets";
-"initialSetup.continue" = "Continue";
 "initialSetup.retry" = "Retry";
 "initialSetup.skip" = "Skip for now";
 "initialSetup.fetchedAssets" = "%d assets fetched";
@@ -301,3 +290,60 @@
 "language.de" = "Deutsch";
 "language.fr" = "Français";
 "language.system" = "System Default";
+
+// MARK: - Friendly Errors
+"errors.offline" = "You're offline. Check your internet connection and try again.";
+"errors.hostNotFound" = "Server not found. Check the address for typos.";
+"errors.unreachable" = "The server isn't responding. Make sure it's running and reachable from this network.";
+"errors.certificate" = "A secure connection couldn't be made. Check the server's HTTPS certificate.";
+"errors.invalidAddress" = "This isn't a valid server address.";
+"errors.notImmich" = "No Immich server found at this address.";
+"errors.credentials" = "Incorrect email or password.";
+"errors.sessionExpired" = "Your session has expired. Log out and log in again.";
+"errors.fileTooLarge" = "This file is larger than your server's upload limit.";
+"errors.server" = "The server reported a problem (error %d).";
+
+// MARK: - Sync Status
+"syncStatus.pending" = "Not checked yet";
+"syncStatus.checking" = "Checking";
+"syncStatus.notUploaded" = "Not uploaded";
+"syncStatus.uploaded" = "Uploaded";
+"syncStatus.error" = "Couldn't be checked";
+
+// MARK: - Shared Additions
+"login.showPassword" = "Show Password";
+"login.hidePassword" = "Hide Password";
+"onboarding.step" = "Step %d of %d";
+"photoGrid.selectItems" = "Select Items";
+"photoGrid.selectedCount" = "%d Selected";
+"photoGrid.filter.button" = "Filter";
+"photoGrid.filter.clear" = "Clear Filter";
+"photoGrid.notUploadedCount" = "%d not uploaded";
+"photoGrid.uploadAll" = "Upload All (%d)";
+"photoGrid.empty.library.title" = "No Photos or Videos";
+"photoGrid.empty.library.message" = "Photos and videos on this device appear here.";
+"photoGrid.empty.notUploaded.title" = "All Backed Up";
+"photoGrid.empty.notUploaded.message" = "Your photos and videos are on your Immich server.";
+"photoGrid.empty.favorites.title" = "No Favorites";
+"photoGrid.empty.favorites.message" = "Items you favorite in the Photos app appear here.";
+"photoGrid.empty.album.title" = "This Album Is Empty";
+"photoGrid.item.photo" = "Photo";
+"photoGrid.item.video" = "Video";
+"photoGrid.item.favorite" = "Favorite";
+"uploadProgress.count" = "%d of %d";
+"uploadProgress.failedCount" = "%d couldn't be uploaded";
+"uploadProgress.retry" = "Try Again";
+"uploadProgress.clear" = "Clear Queue";
+"uploadProgress.clear.message" = "Your photos stay on this device. You can upload them again at any time.";
+"uploadProgress.more" = "More";
+"settings.advanced" = "Advanced";
+"photoDetail.close" = "Close";
+"photoDetail.info" = "Info";
+"photoDetail.next" = "Next";
+"photoDetail.previous" = "Previous";
+"photoDetail.play" = "Play";
+"photoDetail.pause" = "Pause";
+"photoDetail.skipBack" = "Skip Back 5 Seconds";
+"photoDetail.skipForward" = "Skip Forward 5 Seconds";
+"photoDetail.speed" = "Playback Speed";
+"photoDetail.position" = "Playback Position";

@@ -93,6 +93,11 @@
 		FT0000010000000000000001 /* FavoriteChangeDetectorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FT0000020000000000000001 /* FavoriteChangeDetectorTests.swift */; };
 		SC0000010000000000000001 /* PhotoLibraryStatusCount.swift in Sources */ = {isa = PBXBuildFile; fileRef = SC0000020000000000000001 /* PhotoLibraryStatusCount.swift */; };
 		CT0000010000000000000001 /* PhotoLibraryStatusCountTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CT0000020000000000000001 /* PhotoLibraryStatusCountTests.swift */; };
+		A70000010000000000000001 /* DesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = A70000010000000000000002 /* DesignSystem.swift */; };
+		A70000020000000000000001 /* AdvancedSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A70000020000000000000002 /* AdvancedSettingsView.swift */; };
+		A70000030000000000000001 /* ServerAddress.swift in Sources */ = {isa = PBXBuildFile; fileRef = A70000030000000000000002 /* ServerAddress.swift */; };
+		A70000040000000000000001 /* UserFacingError.swift in Sources */ = {isa = PBXBuildFile; fileRef = A70000040000000000000002 /* UserFacingError.swift */; };
+		A70000050000000000000001 /* UserFacingTextTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A70000050000000000000002 /* UserFacingTextTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -224,6 +229,11 @@
 		FT0000020000000000000001 /* FavoriteChangeDetectorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FavoriteChangeDetectorTests.swift; sourceTree = "<group>"; };
 		SC0000020000000000000001 /* PhotoLibraryStatusCount.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoLibraryStatusCount.swift; sourceTree = "<group>"; };
 		CT0000020000000000000001 /* PhotoLibraryStatusCountTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoLibraryStatusCountTests.swift; sourceTree = "<group>"; };
+		A70000010000000000000002 /* DesignSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignSystem.swift; sourceTree = "<group>"; };
+		A70000020000000000000002 /* AdvancedSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdvancedSettingsView.swift; sourceTree = "<group>"; };
+		A70000030000000000000002 /* ServerAddress.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerAddress.swift; sourceTree = "<group>"; };
+		A70000040000000000000002 /* UserFacingError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserFacingError.swift; sourceTree = "<group>"; };
+		A70000050000000000000002 /* UserFacingTextTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserFacingTextTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -318,6 +328,8 @@
 				2A0000910000000000000001 /* PhotoPermissionView.swift */,
 				2A0000560000000000000001 /* InitialSetupView.swift */,
 				2A00004F0000000000000001 /* LogViewerView.swift */,
+				A70000020000000000000002 /* AdvancedSettingsView.swift */,
+				A70000010000000000000002 /* DesignSystem.swift */,
 				LS0000020000000000000001 /* LanguageSettingsView.swift */,
 			);
 			path = Views;
@@ -369,6 +381,8 @@
 			isa = PBXGroup;
 			children = (
 				2A0000370000000000000001 /* Localization.swift */,
+				A70000040000000000000002 /* UserFacingError.swift */,
+				A70000030000000000000002 /* ServerAddress.swift */,
 			);
 			path = Utilities;
 			sourceTree = "<group>";
@@ -462,6 +476,7 @@
 				A15000040000000000000001 /* CompositeInputStreamTests.swift */,
 				UQ0000020000000000000001 /* UploadQueueTests.swift */,
 				PI0000020000000000000001 /* PhotoInfoFormatTests.swift */,
+				A70000050000000000000002 /* UserFacingTextTests.swift */,
 				TS0000170000000000000001 /* HashPipelinePolicyTests.swift */,
 				PT0000020000000000000001 /* PhotoLibraryEnumerationTests.swift */,
 				CT0000020000000000000001 /* PhotoLibraryStatusCountTests.swift */,
@@ -663,6 +678,10 @@
 				2A0000480000000000000001 /* PhotoDetailView.swift in Sources */,
 				2A00004C0000000000000001 /* BackgroundUploadManager.swift in Sources */,
 				2A00004E0000000000000001 /* LogViewerView.swift in Sources */,
+				A70000040000000000000001 /* UserFacingError.swift in Sources */,
+				A70000030000000000000001 /* ServerAddress.swift in Sources */,
+				A70000020000000000000001 /* AdvancedSettingsView.swift in Sources */,
+				A70000010000000000000001 /* DesignSystem.swift in Sources */,
 				BI0000010000000000000001 /* BuildInfo.swift in Sources */,
 				CI0000010000000000000001 /* CloudIdSyncService.swift in Sources */,
 				BJ0000010000000000000001 /* BackgroundJournalCatchUp.swift in Sources */,
@@ -697,6 +716,7 @@
 				A15000030000000000000001 /* CompositeInputStreamTests.swift in Sources */,
 				UQ0000010000000000000001 /* UploadQueueTests.swift in Sources */,
 				PI0000010000000000000001 /* PhotoInfoFormatTests.swift in Sources */,
+				A70000050000000000000001 /* UserFacingTextTests.swift in Sources */,
 				TS0000160000000000000001 /* HashPipelinePolicyTests.swift in Sources */,
 				PT0000010000000000000001 /* PhotoLibraryEnumerationTests.swift in Sources */,
 				CT0000010000000000000001 /* PhotoLibraryStatusCountTests.swift in Sources */,
