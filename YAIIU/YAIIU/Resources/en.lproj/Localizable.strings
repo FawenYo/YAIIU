@@ -347,3 +347,6 @@
 "photoDetail.skipForward" = "Skip Forward 5 Seconds";
 "photoDetail.speed" = "Playback Speed";
 "photoDetail.position" = "Playback Position";
+"photoDetail.loading" = "Loading";
+"photoDetail.loadFailed" = "Couldn't Load";
+"photoDetail.playLivePhoto" = "Play Live Photo";

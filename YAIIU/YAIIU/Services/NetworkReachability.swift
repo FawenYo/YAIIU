@@ -9,6 +9,8 @@ final class NetworkReachability: NSObject, ObservableObject {
     
     @Published private(set) var isOnInternalNetwork = false
     @Published private(set) var isConnected = false
+    /// Wi-Fi without Low Data Mode or a personal hotspot. Main thread only.
+    private(set) var allowsSpeculativeDownloads = false
     @Published private(set) var currentSSID: String?
     @Published private(set) var locationAuthorizationStatus: CLAuthorizationStatus = .notDetermined
     @Published private(set) var isPreciseLocationEnabled: Bool = false
@@ -73,8 +75,11 @@ final class NetworkReachability: NSObject, ObservableObject {
             let connected = path.status == .satisfied
             let isWiFi = path.usesInterfaceType(.wifi)
             
+            let allowsSpeculativeDownloads = connected && isWiFi && !path.isExpensive && !path.isConstrained
+            
             DispatchQueue.main.async {
                 self?.isConnected = connected
+                self?.allowsSpeculativeDownloads = allowsSpeculativeDownloads
             }
             
             if connected && isWiFi {

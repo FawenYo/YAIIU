@@ -347,3 +347,6 @@
 "photoDetail.skipForward" = "快轉 5 秒";
 "photoDetail.speed" = "播放速度";
 "photoDetail.position" = "播放位置";
+"photoDetail.loading" = "載入中";
+"photoDetail.loadFailed" = "無法載入";
+"photoDetail.playLivePhoto" = "播放原況照片";
