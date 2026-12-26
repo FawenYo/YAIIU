@@ -1,6 +1,7 @@
 import Foundation
 import Security
 import SwiftUI
+import UIKit
 
 class SettingsManager: ObservableObject {
     enum CredentialPersistenceError: LocalizedError {
@@ -16,6 +17,7 @@ class SettingsManager: ObservableObject {
 
     private let preferences: UserDefaults
     private let credentialStore: CredentialStorage
+    private var unlockObserver: NSObjectProtocol?
 
     @Published var serverURL: String = ""
     @Published var internalServerURL: String = ""
@@ -42,6 +44,27 @@ class SettingsManager: ObservableObject {
         self.preferences = preferences
         self.credentialStore = credentialStore
         loadSettings()
+    }
+
+    deinit {
+        if let unlockObserver { NotificationCenter.default.removeObserver(unlockObserver) }
+    }
+    
+    /// iOS can launch the app while the device is locked and the Keychain unreadable.
+    /// Without a retry that process would keep showing the login screen after unlock.
+    private func restoreLoginAfterUnlock() {
+        guard unlockObserver == nil else { return }
+        unlockObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            if let unlockObserver = self.unlockObserver {
+                NotificationCenter.default.removeObserver(unlockObserver)
+                self.unlockObserver = nil
+            }
+            // The user may have logged in manually in the meantime.
+            if !self.isLoggedIn { self.loadSettings() }
+        }
     }
     
     private func loadSettings() {
@@ -73,6 +96,7 @@ class SettingsManager: ObservableObject {
                     "Auth restore unavailable: reason=\(reason), keychainStatus=\(credential.status), savedLoginPreserved=true",
                     category: .app
                 )
+                if credential.status == errSecInteractionNotAllowed { restoreLoginAfterUnlock() }
             }
         } else {
             logDebug("Auth restore: savedLogin=false, keychainStatus=\(credential.status)", category: .app)
@@ -260,6 +284,8 @@ protocol CredentialStorage {
 struct SystemKeychainCredentialStore: CredentialStorage {
     private let service = "com.fawenyo.yaiiu"
     private let account = "api_key"
+    /// Background launches happen while the device is locked.
+    private static let accessibility = kSecAttrAccessibleAfterFirstUnlock
 
     private var query: [String: Any] {
         [
@@ -272,6 +298,7 @@ struct SystemKeychainCredentialStore: CredentialStorage {
     func load() -> StoredCredential {
         var lookup = query
         lookup[kSecReturnData as String] = true
+        lookup[kSecReturnAttributes as String] = true
         lookup[kSecMatchLimit as String] = kSecMatchLimitOne
 
         var result: AnyObject?
@@ -279,9 +306,20 @@ struct SystemKeychainCredentialStore: CredentialStorage {
         guard status == errSecSuccess else {
             return StoredCredential(value: nil, status: status)
         }
-        guard let data = result as? Data,
+        guard let item = result as? [String: Any],
+              let data = item[kSecValueData as String] as? Data,
               let value = String(data: data, encoding: .utf8) else {
             return StoredCredential(value: nil, status: errSecDecode)
+        }
+        // Credentials saved by older versions are unreadable while the device is locked.
+        if item[kSecAttrAccessible as String] as? String != Self.accessibility as String {
+            let status = SecItemUpdate(
+                query as CFDictionary,
+                [kSecAttrAccessible as String: Self.accessibility] as CFDictionary
+            )
+            if status != errSecSuccess {
+                logWarning("Auth restore: credential accessibility update failed, keychainStatus=\(status)", category: .app)
+            }
         }
         return StoredCredential(value: value, status: status)
     }
@@ -295,6 +333,7 @@ struct SystemKeychainCredentialStore: CredentialStorage {
         if status == errSecItemNotFound {
             var item = query
             item[kSecValueData as String] = data
+            item[kSecAttrAccessible as String] = Self.accessibility
             return SecItemAdd(item as CFDictionary, nil)
         }
         // Never delete the previous credential before a successful replacement.
