@@ -128,6 +128,27 @@ private struct ReplayProgressText: View {
     }
 }
 
+/// Title of the scrolled grid. Kept out of `PhotoGridView`'s own state: a new date
+/// with every scrolled row would re-evaluate it and rebind all visible cells.
+private final class GridTitleState: ObservableObject {
+    @Published var visibleDate = ""
+    @Published var isScrolledPastTop = false
+}
+
+private struct GridTitle: View {
+    @ObservedObject var state: GridTitleState
+    /// Replaces the date while selecting.
+    let selectionTitle: String?
+
+    var body: some View {
+        Text(selectionTitle ?? (state.isScrolledPastTop && !state.visibleDate.isEmpty
+            ? state.visibleDate : L10n.PhotoGrid.title))
+            .font(.headline)
+            .lineLimit(1)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
 // MARK: - Drag Selection State
 
 private final class DragSelectionState: ObservableObject {
@@ -315,12 +336,38 @@ private final class SquareGridLayout: UICollectionViewFlowLayout {
     }
 }
 
+/// Tells the viewer where a photo's grid cell is on screen.
+final class GridCellLocator {
+    fileprivate weak var collectionView: UICollectionView?
+
+    /// Scrolls the covered grid to a photo reached by swiping. Called only when the
+    /// grid is about to show, because doing it for every page dropped frames.
+    func reveal(item: Int) {
+        guard let collectionView, item >= 0, item < collectionView.numberOfItems(inSection: 0) else { return }
+        let indexPath = IndexPath(item: item, section: 0)
+        let visibleArea = collectionView.bounds.inset(by: collectionView.adjustedContentInset)
+        guard let center = collectionView.layoutAttributesForItem(at: indexPath)?.center,
+              !visibleArea.contains(center) else { return }
+        collectionView.scrollToItem(at: indexPath, at: .centeredVertically, animated: false)
+        collectionView.layoutIfNeeded()
+    }
+
+    /// Cell frame in window coordinates, or nil when it is scrolled out of view.
+    func frame(ofItem item: Int) -> CGRect? {
+        guard let collectionView, item >= 0, item < collectionView.numberOfItems(inSection: 0),
+              let frame = collectionView.layoutAttributesForItem(at: IndexPath(item: item, section: 0))?.frame,
+              collectionView.bounds.intersects(frame) else { return nil }
+        return collectionView.convert(frame, to: nil)
+    }
+}
+
 /// UIKit grid with reused cells. LazyVGrid kept every scrolled-past cell's
 /// view graph alive, so memory grew with scroll distance on large libraries.
 private struct PhotoGridCollectionView<Cell: View>: UIViewRepresentable {
     let itemCount: Int
     /// Changes when the grid must return to the top (filter change, manual refresh).
     let resetToken: UUID
+    let locator: GridCellLocator
     let isSelectionMode: Bool
     let spacing: CGFloat
     let horizontalPadding: CGFloat
@@ -346,6 +393,7 @@ private struct PhotoGridCollectionView<Cell: View>: UIViewRepresentable {
         refreshControl.addTarget(context.coordinator, action: #selector(Coordinator.handleRefresh(_:)), for: .valueChanged)
         collectionView.refreshControl = refreshControl
 
+        locator.collectionView = collectionView
         context.coordinator.dragSelection.install(on: collectionView)
         context.coordinator.applyDragHandlers()
         return collectionView
@@ -371,14 +419,7 @@ private struct PhotoGridCollectionView<Cell: View>: UIViewRepresentable {
         } else if itemCount != previous.itemCount {
             collectionView.reloadData()
         } else {
-            // Rebind visible cells to the latest SwiftUI inputs; cell views react
-            // to index/refresh changes themselves. Prefetched off-screen cells are
-            // rebound in willDisplay.
-            for indexPath in collectionView.indexPathsForVisibleItems {
-                if let cell = collectionView.cellForItem(at: indexPath) as? PhotoGridCell {
-                    coordinator.configure(cell, item: indexPath.item)
-                }
-            }
+            coordinator.rebindVisibleCells(in: collectionView)
         }
     }
 
@@ -409,6 +450,18 @@ private struct PhotoGridCollectionView<Cell: View>: UIViewRepresentable {
             }
             .margins(.all, 0)
             cell.configuredVersion = inputsVersion
+        }
+
+        /// Rebinds visible cells to the latest SwiftUI inputs; cell views react to
+        /// index/refresh changes themselves. Prefetched off-screen cells are rebound
+        /// in willDisplay.
+        func rebindVisibleCells(in collectionView: UICollectionView) {
+            for indexPath in collectionView.indexPathsForVisibleItems {
+                if let cell = collectionView.cellForItem(at: indexPath) as? PhotoGridCell,
+                   cell.configuredVersion != inputsVersion {
+                    configure(cell, item: indexPath.item)
+                }
+            }
         }
 
         func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
@@ -539,7 +592,7 @@ struct PhotoGridView: View {
     @State private var selectedPhotoIndex: Int = 0
     @State private var showingPhotoDetail = false
     @State private var photoDetailIndexGeneration: Int?
-    @Namespace private var photoTransitionNamespace
+    @State private var cellLocator = GridCellLocator()
     
     @StateObject private var dragState = DragSelectionState()
     @State private var gridContainerWidth: CGFloat = 0
@@ -632,10 +685,13 @@ struct PhotoGridView: View {
                         deniedPermissionView
                     }
                 }
-                .navigationTitle(navigationTitle)
+                .navigationTitle(L10n.PhotoGrid.title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar(.visible, for: .navigationBar)
                 .toolbar {
+                    ToolbarItem(placement: .principal) {
+                        GridTitle(state: titleState, selectionTitle: selectionTitle)
+                    }
                     ToolbarItem(placement: .navigationBarLeading) {
                         if isSelectionMode {
                             Button(L10n.PhotoGrid.cancel) {
@@ -702,12 +758,12 @@ struct PhotoGridView: View {
                     displayIndices: currentFilter == .all ? nil : filteredIndices,
                     displayIndexGeneration: photoDetailIndexGeneration,
                     initialIndex: selectedPhotoIndex,
-                    namespace: photoTransitionNamespace,
-                    refreshToken: refreshToken,
+                    thumbnailTargetSize: thumbnailTargetSize,
+                    cellLocator: cellLocator,
                     isPresented: $showingPhotoDetail
                 )
                 .zIndex(1)
-                .transition(.opacity.combined(with: .scale(scale: 0.95)))
+                .transition(.opacity)
             }
 
             processingScreen
@@ -1186,33 +1242,27 @@ struct PhotoGridView: View {
     
     // MARK: - Grid View with Dynamic Title
     
-    @State private var currentVisibleDate: String = ""
+    @State private var titleState = GridTitleState()
     @State private var visibleDisplayIndices: Set<Int> = []
-    @State private var isScrolledPastFirstRow = false
     
-    /// Navigation title: selection count, date when scrolled, default title otherwise
-    private var navigationTitle: String {
-        if isSelectionMode {
-            return selectedAssets.isEmpty
-                ? L10n.PhotoGrid.selectItems : L10n.PhotoGrid.selectedCount(selectedAssets.count)
-        }
-        if isScrolledPastFirstRow, !currentVisibleDate.isEmpty {
-            return currentVisibleDate
-        }
-        return L10n.PhotoGrid.title
+    private var selectionTitle: String? {
+        guard isSelectionMode else { return nil }
+        return selectedAssets.isEmpty
+            ? L10n.PhotoGrid.selectItems : L10n.PhotoGrid.selectedCount(selectedAssets.count)
     }
     
     private var simpleGridView: some View {
         PhotoGridCollectionView(
             itemCount: displayCount,
             resetToken: gridResetToken,
+            locator: cellLocator,
             isSelectionMode: isSelectionMode,
             spacing: Self.gridSpacing,
             horizontalPadding: Self.gridHorizontalPadding,
             cell: { displayIndex in
                 gridItemView(assetIndex: resolveActualIndex(displayIndex), displayIndex: displayIndex)
             },
-            onScrolledPastTopChanged: { isScrolledPastFirstRow = $0 },
+            onScrolledPastTopChanged: { titleState.isScrolledPastTop = $0 },
             onRefresh: { await refreshPhotosAsync() },
             onDragBegan: { handleDragBegan(at: $0) },
             onDragChanged: { handleDragChanged(at: $0) },
@@ -1237,8 +1287,8 @@ struct PhotoGridView: View {
         guard let date = assetForDisplay(at: minAssetIndex)?.creationDate else { return }
         
         let newText = DateFormatting.formatSectionDate(date)
-        if newText != currentVisibleDate {
-            currentVisibleDate = newText
+        if newText != titleState.visibleDate {
+            titleState.visibleDate = newText
         }
     }
     
@@ -1271,15 +1321,11 @@ struct PhotoGridView: View {
             photoLibraryManager: photoLibraryManager,
             statusCache: hashManager.syncStatusCache,
             filteredFetchSnapshot: currentFilter == .all ? nil : fetchStorage.filteredSnapshot,
-            displayIndex: displayIndex,
             assetIndex: assetIndex,
             isSelectionMode: isSelectionMode,
             selectedAssets: $selectedAssets,
-            namespace: photoTransitionNamespace,
             refreshToken: refreshToken,
             thumbnailTargetSize: thumbnailTargetSize,
-            showingPhotoDetail: showingPhotoDetail,
-            selectedPhotoIndex: selectedPhotoIndex,
             onEvent: { event in
                 handleCellEvent(event, displayIndex: displayIndex, assetIndex: assetIndex)
             }
@@ -2037,8 +2083,8 @@ struct PhotoGridView: View {
         
         // Reset scroll tracking state
         visibleDisplayIndices.removeAll()
-        currentVisibleDate = ""
-        isScrolledPastFirstRow = false
+        titleState.visibleDate = ""
+        titleState.isScrolledPastTop = false
         
         refreshToken = UUID()
         recomputeCounts()
@@ -2289,15 +2335,11 @@ private struct PhotoGridItemView: View {
     /// no Combine delivery per cell.
     let statusCache: [String: PhotoSyncStatus]
     let filteredFetchSnapshot: PhotoGridFetchStorage<PHFetchResult<PHAsset>>.Snapshot?
-    let displayIndex: Int
     let assetIndex: Int
     let isSelectionMode: Bool
     @Binding var selectedAssets: Set<String>
-    let namespace: Namespace.ID
     let refreshToken: UUID
     let thumbnailTargetSize: CGSize
-    let showingPhotoDetail: Bool
-    let selectedPhotoIndex: Int
     let onEvent: (GridCellEvent) -> Void
     
     @State private var asset: PHAsset?
@@ -2328,18 +2370,13 @@ private struct PhotoGridItemView: View {
     var body: some View {
         Group {
             if let asset = asset {
-                let isThisAssetSelected = showingPhotoDetail && selectedPhotoIndex == displayIndex
-                
                 PhotoThumbnailView(
                     asset: asset,
                     isSelected: isSelected,
                     isSelectionMode: isSelectionMode,
                     syncStatus: statusCache[asset.localIdentifier] ?? .pending,
-                    namespace: namespace,
-                    refreshToken: refreshToken,
                     targetSize: thumbnailTargetSize,
-                    editGeneration: appliedEditGeneration,
-                    isGeometrySource: !isThisAssetSelected
+                    editGeneration: appliedEditGeneration
                 )
                 // The grid can reuse the same display index after an insert or
                 // filter change. Never reuse the previous photo's @State image.

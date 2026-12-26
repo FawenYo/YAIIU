@@ -120,14 +120,9 @@ struct PhotoThumbnailView: View {
     let isSelected: Bool
     let isSelectionMode: Bool
     let syncStatus: PhotoSyncStatus
-    let namespace: Namespace.ID?
-    let refreshToken: UUID?
     let targetSize: CGSize
     /// Non-nil only when this photo was edited in the latest PhotoKit fetch.
     let editGeneration: Int?
-    /// When true, this view is the source of the matched geometry effect.
-    /// Set to false when the detail view is showing to avoid duplicate sources.
-    let isGeometrySource: Bool
     
     @State private var thumbnail: UIImage?
     /// Whether `thumbnail` is a full-quality image rather than a placeholder.
@@ -147,52 +142,13 @@ struct PhotoThumbnailView: View {
     /// Waits before retrying a failed full-quality request, one per attempt.
     private static let qualityRetryDelays: [UInt64] = [2_000_000_000, 6_000_000_000]
     
-    init(asset: PHAsset, isSelected: Bool, isSelectionMode: Bool, isUploaded: Bool) {
-        self.asset = asset
-        self.isSelected = isSelected
-        self.isSelectionMode = isSelectionMode
-        self.syncStatus = isUploaded ? .uploaded : .pending
-        self.namespace = nil
-        self.refreshToken = nil
-        self.targetSize = ThumbnailCache.defaultTargetSize
-        self.editGeneration = nil
-        self.isGeometrySource = true
-    }
-    
-    init(asset: PHAsset, isSelected: Bool, isSelectionMode: Bool, syncStatus: PhotoSyncStatus) {
+    init(asset: PHAsset, isSelected: Bool, isSelectionMode: Bool, syncStatus: PhotoSyncStatus, targetSize: CGSize = ThumbnailCache.defaultTargetSize, editGeneration: Int? = nil) {
         self.asset = asset
         self.isSelected = isSelected
         self.isSelectionMode = isSelectionMode
         self.syncStatus = syncStatus
-        self.namespace = nil
-        self.refreshToken = nil
-        self.targetSize = ThumbnailCache.defaultTargetSize
-        self.editGeneration = nil
-        self.isGeometrySource = true
-    }
-    
-    init(asset: PHAsset, isSelected: Bool, isSelectionMode: Bool, syncStatus: PhotoSyncStatus, namespace: Namespace.ID?, isGeometrySource: Bool = true) {
-        self.asset = asset
-        self.isSelected = isSelected
-        self.isSelectionMode = isSelectionMode
-        self.syncStatus = syncStatus
-        self.namespace = namespace
-        self.refreshToken = nil
-        self.targetSize = ThumbnailCache.defaultTargetSize
-        self.editGeneration = nil
-        self.isGeometrySource = isGeometrySource
-    }
-    
-    init(asset: PHAsset, isSelected: Bool, isSelectionMode: Bool, syncStatus: PhotoSyncStatus, namespace: Namespace.ID?, refreshToken: UUID?, targetSize: CGSize = ThumbnailCache.defaultTargetSize, editGeneration: Int? = nil, isGeometrySource: Bool = true) {
-        self.asset = asset
-        self.isSelected = isSelected
-        self.isSelectionMode = isSelectionMode
-        self.syncStatus = syncStatus
-        self.namespace = namespace
-        self.refreshToken = refreshToken
         self.targetSize = targetSize
         self.editGeneration = editGeneration
-        self.isGeometrySource = isGeometrySource
     }
     
     var body: some View {
@@ -303,6 +259,12 @@ struct PhotoThumbnailView: View {
     /// No per-cell spinner while checking: it was measurable main-thread work.
     private var syncStatusBadge: some View {
         ZStack {
+            // Stands in for a blurred shadow, which cost offscreen passes in every cell.
+            Circle()
+                .fill(Color.black.opacity(0.15))
+                .frame(width: 24, height: 24)
+                .offset(y: 0.5)
+            
             Circle()
                 .fill(Color.white)
                 .frame(width: 22, height: 22)
@@ -334,37 +296,20 @@ struct PhotoThumbnailView: View {
                     .foregroundColor(.red)
             }
         }
-        .shadow(color: .black.opacity(0.2), radius: 1, x: 0, y: 1)
-        .padding(4)
+        .padding(3)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
     }
     
-    /// Returns the thumbnail image view with optional matched geometry effect
     @ViewBuilder
     private var thumbnailImage: some View {
         if let thumbnail = thumbnail {
-            let imageView = Color.clear
+            Color.clear
                 .overlay {
                     Image(uiImage: thumbnail)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
                 }
                 .clipped()
-            
-            // Apply matched geometry effect if namespace is provided
-            // Use isSource parameter to control which view is the source of the geometry
-            if let namespace = namespace {
-                let geometryId: String = {
-                    if let token = refreshToken {
-                        return "\(asset.localIdentifier)_\(token.uuidString)"
-                    }
-                    return asset.localIdentifier
-                }()
-                imageView
-                    .matchedGeometryEffect(id: geometryId, in: namespace, isSource: isGeometrySource)
-            } else {
-                imageView
-            }
         } else {
             // A static placeholder: one animating spinner per loading cell was
             // measurable main-thread work during fast scrolling.
@@ -473,7 +418,7 @@ private extension View {
         asset: PHAsset(),
         isSelected: false,
         isSelectionMode: false,
-        isUploaded: false
+        syncStatus: .pending
     )
     .frame(width: 120, height: 120)
 }

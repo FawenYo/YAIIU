@@ -346,3 +346,6 @@
 "photoDetail.skipForward" = "5秒進む";
 "photoDetail.speed" = "再生速度";
 "photoDetail.position" = "再生位置";
+"photoDetail.loading" = "読み込み中";
+"photoDetail.loadFailed" = "読み込めませんでした";
+"photoDetail.playLivePhoto" = "Live Photosを再生";

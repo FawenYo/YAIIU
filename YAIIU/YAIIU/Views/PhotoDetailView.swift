@@ -1,5 +1,6 @@
 import SwiftUI
 import Photos
+import PhotosUI
 import CoreLocation
 import AVKit
 import AVFoundation
@@ -8,18 +9,27 @@ import MapKit
 
 // MARK: - ZoomableScrollView
 
-final class ZoomableScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
+final class ZoomableScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRecognizerDelegate, PHLivePhotoViewDelegate {
     private let imageView = UIImageView()
+    /// Created on first playback; lives inside the image view so it follows the zoom.
+    private var livePhotoView: PHLivePhotoView?
+    private var isLivePhotoPlaying = false
     private var interactivePanGesture: UIPanGestureRecognizer!
+    private var livePressGesture: UILongPressGestureRecognizer!
     
-    var onScaleChanged: ((CGFloat) -> Void)?
-    var onDoubleTap: (() -> Void)?
+    /// Reports crossing into or out of a zoomed state, not every pinch frame.
+    var onZoomedChanged: ((Bool) -> Void)?
     var onSingleTap: (() -> Void)?
     var onDragChanged: ((CGPoint) -> Void)?
     var onDragEnded: ((CGPoint, CGPoint) -> Void)?
+    /// True when a press on a Live Photo starts, false when it is released.
+    var onLivePress: ((Bool) -> Void)?
+    var onLivePlaybackEnded: (() -> Void)?
     
-    private var currentImageSize: CGSize = .zero
+    private var photoIdentifier: String?
+    private var photoSize: CGSize = .zero
     private var lastLayoutBounds: CGSize = .zero
+    private var isZoomed = false
     
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -57,25 +67,42 @@ final class ZoomableScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRec
     private func setupGestures() {
         let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
         doubleTap.numberOfTapsRequired = 2
-        imageView.addGestureRecognizer(doubleTap)
+        addGestureRecognizer(doubleTap)
         
         let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap))
         singleTap.numberOfTapsRequired = 1
         singleTap.require(toFail: doubleTap)
-        imageView.addGestureRecognizer(singleTap)
+        addGestureRecognizer(singleTap)
         
         interactivePanGesture = UIPanGestureRecognizer(target: self, action: #selector(handleInteractivePan(_:)))
         interactivePanGesture.delegate = self
         addGestureRecognizer(interactivePanGesture)
+        // At the edge of a zoomed photo both pans could start; paging goes first.
+        panGestureRecognizer.require(toFail: interactivePanGesture)
+        
+        livePressGesture = UILongPressGestureRecognizer(target: self, action: #selector(handleLivePress(_:)))
+        livePressGesture.minimumPressDuration = 0.3
+        livePressGesture.isEnabled = false
+        addGestureRecognizer(livePressGesture)
     }
     
     // MARK: - UIGestureRecognizerDelegate
     
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === interactivePanGesture {
-            return zoomScale <= 1.0
+            if zoomScale <= 1.0 { return true }
+            guard interactivePanGesture.numberOfTouches == 1 else { return false }
+            return canPage(draggingWith: interactivePanGesture.velocity(in: self))
         }
         return true
+    }
+    
+    /// A zoomed photo pans until its edge is reached; dragging further out from
+    /// there turns the page.
+    func canPage(draggingWith velocity: CGPoint) -> Bool {
+        guard abs(velocity.x) > abs(velocity.y) else { return false }
+        let maxOffsetX = contentSize.width - bounds.width
+        return velocity.x > 0 ? contentOffset.x <= 1 : contentOffset.x >= maxOffsetX - 1
     }
     
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
@@ -104,11 +131,21 @@ final class ZoomableScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRec
             let zoomRect = calculateZoomRect(scale: 2.0, center: location)
             zoom(to: zoomRect, animated: true)
         }
-        onDoubleTap?()
     }
     
     @objc private func handleSingleTap() {
         onSingleTap?()
+    }
+    
+    @objc private func handleLivePress(_ gesture: UILongPressGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            onLivePress?(true)
+        case .ended, .cancelled:
+            onLivePress?(false)
+        default:
+            break
+        }
     }
     
     private func calculateZoomRect(scale: CGFloat, center: CGPoint) -> CGRect {
@@ -131,7 +168,10 @@ final class ZoomableScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRec
     
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
         centerImageView()
-        onScaleChanged?(scrollView.zoomScale)
+        let zoomed = scrollView.zoomScale > 1.05
+        guard zoomed != isZoomed else { return }
+        isZoomed = zoomed
+        onZoomedChanged?(zoomed)
     }
     
     private func centerImageView() {
@@ -155,49 +195,69 @@ final class ZoomableScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRec
     
     // MARK: - Public
     
-    func setImage(_ image: UIImage?) {
-        guard let image = image else {
-            imageView.image = nil
-            currentImageSize = .zero
-            lastLayoutBounds = .zero
-            return
+    /// Layout follows the photo's own size, so a sharper copy of the same photo
+    /// keeps the user's zoom and position, and a square-cropped thumbnail already
+    /// sits where the full photo will appear.
+    func display(_ image: UIImage?, photoIdentifier: String, photoSize: CGSize) {
+        if imageView.image !== image { imageView.image = image }
+        guard photoIdentifier != self.photoIdentifier || photoSize != self.photoSize else { return }
+        self.photoIdentifier = photoIdentifier
+        self.photoSize = photoSize
+        layoutPhoto()
+    }
+    
+    func updateLivePhoto(_ livePhoto: PHLivePhoto?, isLive: Bool, isPlaying: Bool) {
+        livePressGesture.isEnabled = isLive
+        if livePhotoView?.livePhoto !== livePhoto {
+            let view = livePhotoView ?? makeLivePhotoView()
+            view.stopPlayback()
+            view.isHidden = true
+            view.livePhoto = livePhoto
+            isLivePhotoPlaying = false
         }
-        
-        // Skip redundant updates for same image when bounds unchanged
-        if imageView.image === image && lastLayoutBounds == bounds.size { return }
-
-        // A sharper copy of the displayed photo (zoom upgrade) must keep the
-        // user's current zoom and position instead of resetting the layout.
-        if imageView.image != nil, lastLayoutBounds == bounds.size, currentImageSize.height > 0,
-           abs(currentImageSize.width / currentImageSize.height - image.size.width / image.size.height) < 0.01 {
-            currentImageSize = image.size
-            imageView.image = image
-            return
-        }
-        
-        currentImageSize = image.size
-        imageView.image = image
-        zoomScale = 1.0
-        
-        if bounds.width > 0 && bounds.height > 0 {
-            configureImageSize(for: image)
-            lastLayoutBounds = bounds.size
+        guard livePhoto != nil, let livePhotoView, isPlaying != isLivePhotoPlaying else { return }
+        isLivePhotoPlaying = isPlaying
+        if isPlaying {
+            livePhotoView.isHidden = false
+            livePhotoView.startPlayback(with: .full)
+        } else {
+            livePhotoView.stopPlayback()
         }
     }
     
-    private func configureImageSize(for image: UIImage) {
-        let imageSize = image.size
+    private func makeLivePhotoView() -> PHLivePhotoView {
+        let view = PHLivePhotoView(frame: imageView.bounds)
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.contentMode = .scaleAspectFit
+        view.isUserInteractionEnabled = false
+        view.delegate = self
+        imageView.addSubview(view)
+        livePhotoView = view
+        return view
+    }
+    
+    func livePhotoView(_ livePhotoView: PHLivePhotoView, didEndPlaybackWith playbackStyle: PHLivePhotoViewPlaybackStyle) {
+        // The still below may be a sharper zoom-quality image.
+        livePhotoView.isHidden = true
+        isLivePhotoPlaying = false
+        onLivePlaybackEnded?()
+    }
+    
+    private func layoutPhoto() {
+        zoomScale = 1.0
+        contentOffset = .zero
         let boundsSize = bounds.size
+        lastLayoutBounds = boundsSize
         
         guard boundsSize.width > 0 && boundsSize.height > 0 else { return }
-        guard imageSize.width > 0 && imageSize.height > 0 else { return }
+        guard photoSize.width > 0 && photoSize.height > 0 else { return }
         
-        let widthRatio = boundsSize.width / imageSize.width
-        let heightRatio = boundsSize.height / imageSize.height
+        let widthRatio = boundsSize.width / photoSize.width
+        let heightRatio = boundsSize.height / photoSize.height
         let fitScale = min(widthRatio, heightRatio)
         
-        let scaledWidth = imageSize.width * fitScale
-        let scaledHeight = imageSize.height * fitScale
+        let scaledWidth = photoSize.width * fitScale
+        let scaledHeight = photoSize.height * fitScale
         
         let frame = CGRect(
             x: (boundsSize.width - scaledWidth) / 2,
@@ -228,14 +288,9 @@ final class ZoomableScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRec
     
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard currentImageSize != .zero,
-              bounds.width > 0 && bounds.height > 0,
-              let image = imageView.image else { return }
-        
-        // Reconfigure image frame when bounds change (e.g., device rotation)
+        // Bounds change on device rotation.
         if lastLayoutBounds != bounds.size {
-            configureImageSize(for: image)
-            lastLayoutBounds = bounds.size
+            layoutPhoto()
         }
     }
 }
@@ -309,7 +364,6 @@ final class VideoPlayerUIView: UIView {
 /// SwiftUI wrapper for the native video player view.
 struct NativeVideoPlayerView: UIViewRepresentable {
     let player: AVPlayer?
-    let aspectRatio: CGFloat
     var onTap: (() -> Void)?
     var onDragChanged: ((CGPoint) -> Void)?
     var onDragEnded: ((CGPoint, CGPoint) -> Void)?
@@ -662,30 +716,76 @@ struct VideoControlsOverlay: View {
 // MARK: - ZoomableImageView
 struct ZoomableImageView: UIViewRepresentable {
     let image: UIImage?
-    @Binding var scale: CGFloat
-    var onDoubleTap: (() -> Void)?
+    let photoIdentifier: String
+    let photoSize: CGSize
+    let isLive: Bool
+    let livePhoto: PHLivePhoto?
+    @Binding var isLivePlaying: Bool
+    @Binding var isZoomed: Bool
     var onSingleTap: (() -> Void)?
+    var onLivePress: ((Bool) -> Void)?
     var onDragChanged: ((CGPoint) -> Void)?
     var onDragEnded: ((CGPoint, CGPoint) -> Void)?
     
     func makeUIView(context: Context) -> ZoomableScrollView {
         let scrollView = ZoomableScrollView()
-        scrollView.onScaleChanged = { newScale in
+        scrollView.onZoomedChanged = { zoomed in
+            // Layout can reset the zoom during a SwiftUI update.
             DispatchQueue.main.async {
-                scale = newScale
+                isZoomed = zoomed
             }
         }
-        scrollView.onDoubleTap = onDoubleTap
-        scrollView.onSingleTap = onSingleTap
-        scrollView.onDragChanged = onDragChanged
-        scrollView.onDragEnded = onDragEnded
+        scrollView.onLivePlaybackEnded = {
+            DispatchQueue.main.async {
+                isLivePlaying = false
+            }
+        }
         return scrollView
     }
     
     func updateUIView(_ uiView: ZoomableScrollView, context: Context) {
-        uiView.setImage(image)
+        uiView.display(image, photoIdentifier: photoIdentifier, photoSize: photoSize)
+        uiView.updateLivePhoto(livePhoto, isLive: isLive, isPlaying: isLivePlaying)
+        uiView.onSingleTap = onSingleTap
+        uiView.onLivePress = onLivePress
         uiView.onDragChanged = onDragChanged
         uiView.onDragEnded = onDragEnded
+    }
+}
+
+// MARK: - Paging
+
+/// Horizontal page position. Only the moving pages observe it, so a swipe does not
+/// re-evaluate the whole viewer on every frame.
+private final class PagePosition: ObservableObject {
+    @Published var x: CGFloat = 0
+}
+
+private struct PageOffset: ViewModifier {
+    @ObservedObject var position: PagePosition
+
+    func body(content: Content) -> some View {
+        content.offset(x: position.x)
+    }
+}
+
+/// Adjacent photo, mounted only while it is sliding into view.
+private struct NeighborPage: View {
+    @ObservedObject var position: PagePosition
+    let step: Int
+    let distance: CGFloat
+    let image: UIImage
+
+    var body: some View {
+        if position.x * CGFloat(step) < 0 {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .offset(x: position.x + CGFloat(step) * distance)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
     }
 }
 
@@ -694,17 +794,20 @@ struct PhotoDetailView: View {
     let photoLibraryManager: PhotoLibraryManager
     let displayIndices: [Int]?
     let displayIndexGeneration: Int?
-    let initialIndex: Int
-    let namespace: Namespace.ID
-    let refreshToken: UUID?
+    /// Size the grid cached its thumbnails at, reused as instant placeholders.
+    let thumbnailTargetSize: CGSize
+    let cellLocator: GridCellLocator
     @Binding var isPresented: Bool
     
     @State private var currentIndex: Int
     @State private var currentAsset: PHAsset?
     @State private var currentContentRevision: PhotoAssetContentRevision?
-    @State private var fullImage: UIImage?
+    @State private var preview = PhotoPreviewState()
+    /// Grid cell the photo grows out of and shrinks back into; nil only fades.
+    @State private var cellFrame: CGRect?
+    @State private var isExpanded = false
     @State private var offset: CGSize = .zero
-    @State private var scale: CGFloat = 1.0
+    @State private var isZoomed = false
     @State private var dragProgress: CGFloat = 0
     @State private var imageRequestID: PHImageRequestID?
     /// The zoom-quality image is requested only once the user zooms in.
@@ -713,15 +816,29 @@ struct PhotoDetailView: View {
     @State private var panelDetailsGeneration: Int?
     @State private var imageLoadGeneration = 0
     @State private var assetContentGeneration = 0
-    @State private var imageLoadFailed: Bool = false
     
     @State private var player: AVPlayer?
-    @State private var isVideoLoading: Bool = false
+    @State private var videoRequestID: PHImageRequestID?
+    @State private var videoPhase = MediaLoadPhase.loaded
+    @State private var isVideoBuffering = false
+    @State private var playerStatusObservation: NSKeyValueObservation?
     @State private var isVideoPlaying: Bool = false
     @State private var playerEndObserver: NSObjectProtocol?
     @State private var showVideoControls: Bool = true
     
+    @Environment(\.accessibilityVoiceOverEnabled) private var isVoiceOverEnabled
+    /// The user's choice for photos, kept while swiping. Videos follow their controls.
+    @State private var isPhotoChromeHidden = false
+    
+    /// Requested only when the user plays it, so browsing never downloads the video part.
+    @State private var livePhoto: PHLivePhoto?
+    @State private var livePhotoRequestID: PHLivePhotoRequestID?
+    @State private var livePhotoPhase = MediaLoadPhase.loaded
+    @State private var isLivePlaying = false
+    
     @State private var infoPanelProgress: CGFloat = 0
+    /// The panel's content is built on first use, not while the photo is opening.
+    @State private var isInfoPanelMounted = false
     @State private var isInfoPanelScrollAtTop = true
     @State private var infoPanelOverscroll: CGFloat = 0
     @State private var isDraggingInfoPanel = false
@@ -736,11 +853,13 @@ struct PhotoDetailView: View {
     @State private var isExifLoaded = false
     @State private var fileName: String?
     @State private var fileSize: Int64?
-    @State private var horizontalOffset: CGFloat = 0
-    @State private var hasNavigated: Bool = false
+    @State private var isFileInfoLoaded = false
+    @State private var pagePosition = PagePosition()
     /// Adjacent photos keyed by step (-1 previous, 1 next), shown while swiping.
     @State private var neighborPreviews: [Int: NeighborPreview] = [:]
     @State private var neighborRequestIDs: [PHImageRequestID] = []
+    /// Adjacent photos whose full image is only in iCloud and not yet requested.
+    @State private var cloudNeighbors: [Int: PHAsset] = [:]
     @State private var isPaging = false
     @State private var currentDragMode: DragMode = .none
     
@@ -810,30 +929,23 @@ struct PhotoDetailView: View {
         return displayIndex
     }
     
-    private var shouldUseGeometryEffect: Bool {
-        !hasNavigated && currentIndex == initialIndex
-    }
-    
     private var isInfoPanelVisible: Bool {
         infoPanelProgress > 0
     }
     
-    init(photoLibraryManager: PhotoLibraryManager, displayIndices: [Int]?, displayIndexGeneration: Int?, initialIndex: Int, namespace: Namespace.ID, refreshToken: UUID? = nil, isPresented: Binding<Bool>) {
+    private var isChromeVisible: Bool {
+        if isInfoPanelVisible || isVoiceOverEnabled { return true }
+        return currentAsset?.mediaType == .video ? showVideoControls : !isPhotoChromeHidden
+    }
+    
+    init(photoLibraryManager: PhotoLibraryManager, displayIndices: [Int]?, displayIndexGeneration: Int?, initialIndex: Int, thumbnailTargetSize: CGSize, cellLocator: GridCellLocator, isPresented: Binding<Bool>) {
         self.photoLibraryManager = photoLibraryManager
         self.displayIndices = displayIndices
         self.displayIndexGeneration = displayIndexGeneration
-        self.initialIndex = initialIndex
-        self.namespace = namespace
-        self.refreshToken = refreshToken
+        self.thumbnailTargetSize = thumbnailTargetSize
+        self.cellLocator = cellLocator
         self._isPresented = isPresented
         self._currentIndex = State(initialValue: initialIndex)
-    }
-    
-    private func geometryId(for asset: PHAsset) -> String {
-        if let token = refreshToken {
-            return "\(asset.localIdentifier)_\(token.uuidString)"
-        }
-        return asset.localIdentifier
     }
     
     private func computedPhotoOffset(for geometry: GeometryProxy) -> CGFloat {
@@ -851,13 +963,18 @@ struct PhotoDetailView: View {
                     .opacity(1.0 - (dragProgress * 0.5))
                     .ignoresSafeArea()
                 
-                if currentAsset != nil {
-                    photoContent(geometry: geometry)
+                if let currentAsset {
+                    zoomedToCell(photoContent(geometry: geometry), asset: currentAsset, page: geometry.frame(in: .global))
                         .offset(y: computedPhotoOffset(for: geometry))
                         .offset(offset)
 
                     ForEach([-1, 1], id: \.self) { step in
-                        neighborPreview(step, pageWidth: geometry.size.width)
+                        if let neighbor = neighborPreviews[step] {
+                            NeighborPage(
+                                position: pagePosition, step: step,
+                                distance: geometry.size.width + Self.pageSpacing, image: neighbor.image
+                            )
+                        }
                     }
                     .offset(y: computedPhotoOffset(for: geometry))
                 } else {
@@ -866,12 +983,15 @@ struct PhotoDetailView: View {
                         .tint(.white)
                 }
                 
+                loadBadge
+                
                 topBar
                 
                 infoPanelView(geometry: geometry)
             }
         }
         .statusBar(hidden: true)
+        .persistentSystemOverlays(isChromeVisible ? .automatic : .hidden)
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape, dismissViewer)
@@ -883,15 +1003,27 @@ struct PhotoDetailView: View {
         }
         .onAppear {
             photoLibraryManager.requireIdentifierSnapshotsForChanges()
+            cellFrame = currentCellFrame()
             loadAssetAtCurrentIndex()
+            // The photo has to be laid out over its cell once before it can grow.
+            DispatchQueue.main.async {
+                withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) { isExpanded = true }
+            }
         }
         .onDisappear {
             cleanupCurrentAsset()
         }
         .onChange(of: isInfoPanelVisible) { _, visible in
             if visible, let asset = currentAsset {
+                isInfoPanelMounted = true
                 loadPanelDetails(for: asset)
             }
+        }
+        .onChange(of: displayedPhase == .loaded) { _, _ in
+            downloadCloudNeighbors()
+        }
+        .onChange(of: isZoomed) { _, _ in
+            loadZoomResolutionIfNeeded()
         }
         .onChange(of: currentIndex) { _, _ in
             // An index correction after a PhotoKit refresh is not navigation to
@@ -959,12 +1091,14 @@ struct PhotoDetailView: View {
             }
             if wasEdited {
                 // Fetch result change details report content/metadata edits even
-                // when an asset remains at the exact same index.
+                // when an asset remains at the exact same index. The previous
+                // image stays up until the edited one is ready.
+                let previousImage = preview.image
                 cleanupCurrentAsset()
                 resetAssetStates()
                 currentAsset = updatedAsset
                 currentContentRevision = updatedContentRevision
-                loadCurrentAsset()
+                loadCurrentAsset(placeholder: previousImage)
             } else {
                 currentAsset = updatedAsset
                 currentContentRevision = updatedContentRevision
@@ -972,14 +1106,14 @@ struct PhotoDetailView: View {
         }
     }
     
-    private func loadAssetAtCurrentIndex() {
+    private func loadAssetAtCurrentIndex(slidIn: NeighborPreview? = nil) {
+        isZoomed = false
         let actualIndex = resolveActualIndex(currentIndex)
         currentAsset = photoLibraryManager.asset(at: actualIndex)
         if let currentAsset {
-            currentContentRevision = ThumbnailCache.shared.contentRevision(
-                for: currentAsset.localIdentifier
-            )
-            loadCurrentAsset()
+            let identifier = currentAsset.localIdentifier
+            currentContentRevision = ThumbnailCache.shared.contentRevision(for: identifier)
+            loadCurrentAsset(placeholder: slidIn?.assetIdentifier == identifier ? slidIn?.image : nil)
         }
     }
     
@@ -992,7 +1126,10 @@ struct PhotoDetailView: View {
         
         if currentDragMode == .none {
             let isHorizontal = abs(dx) > abs(dy)
-            if infoPanelProgress > 0.5 && dy > 5 {
+            if isZoomed {
+                // A zoomed photo only hands over drags that turn the page.
+                currentDragMode = .horizontal
+            } else if infoPanelProgress > 0.5 && dy > 5 {
                 currentDragMode = .closePanel
             } else if isHorizontal && abs(dx) > 5 {
                 currentDragMode = .horizontal
@@ -1000,6 +1137,7 @@ struct PhotoDetailView: View {
                 currentDragMode = .openPanel
             } else if dy > 5 && infoPanelProgress < 0.1 {
                 currentDragMode = .dismiss
+                cellLocator.reveal(item: currentIndex)
             }
         }
         
@@ -1008,7 +1146,7 @@ struct PhotoDetailView: View {
         case .horizontal:
             // Resist at the first and last photo instead of revealing nothing.
             let hasNeighbor = dx > 0 ? canNavigateToPrevious : canNavigateToNext
-            horizontalOffset = hasNeighbor ? dx : dx * 0.3
+            pagePosition.x = hasNeighbor ? dx : dx * 0.3
         case .openPanel:
             infoPanelProgress = max(0, min(1, -dy / panelHeight))
         case .closePanel:
@@ -1024,7 +1162,6 @@ struct PhotoDetailView: View {
     private func handleUIKitDragEnded(translation: CGPoint, velocity: CGPoint, pageWidth: CGFloat) {
         guard !isPaging else { return }
         let horizontalTranslation = translation.x
-        let verticalTranslation = translation.y
         let horizontalVelocity = velocity.x
         let verticalVelocity = velocity.y
         
@@ -1039,7 +1176,7 @@ struct PhotoDetailView: View {
                 navigate(by: showsPrevious ? -1 : 1, pageWidth: pageWidth)
             } else {
                 withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-                    horizontalOffset = 0
+                    pagePosition.x = 0
                 }
             }
             
@@ -1075,8 +1212,8 @@ struct PhotoDetailView: View {
                     offset = .zero
                     dragProgress = 0
                 }
-                if horizontalOffset != 0 {
-                    horizontalOffset = 0
+                if pagePosition.x != 0 {
+                    pagePosition.x = 0
                 }
             }
         }
@@ -1094,12 +1231,12 @@ struct PhotoDetailView: View {
     
     private func navigate(by step: Int, pageWidth: CGFloat) {
         guard step < 0 ? canNavigateToPrevious : canNavigateToNext else {
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { horizontalOffset = 0 }
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { pagePosition.x = 0 }
             return
         }
         isPaging = true
         withAnimation(.easeOut(duration: 0.22)) {
-            horizontalOffset = -CGFloat(step) * (pageWidth + Self.pageSpacing)
+            pagePosition.x = -CGFloat(step) * (pageWidth + Self.pageSpacing)
         } completion: {
             isPaging = false
             showNeighbor(step)
@@ -1109,18 +1246,14 @@ struct PhotoDetailView: View {
     /// Swaps to the adjacent asset in one update, starting from the preview that
     /// just slid in so the page never flashes black.
     private func showNeighbor(_ step: Int) {
-        horizontalOffset = 0
+        pagePosition.x = 0
         // The library can change while the page is still sliding.
         guard step < 0 ? canNavigateToPrevious : canNavigateToNext else { return }
-        hasNavigated = true
-        let preview = neighborPreviews[step]
+        let slidIn = neighborPreviews[step]
         cleanupCurrentAsset()
         resetAssetStates()
         currentIndex += step
-        loadAssetAtCurrentIndex()
-        if let preview, preview.assetIdentifier == currentAsset?.localIdentifier {
-            fullImage = preview.image
-        }
+        loadAssetAtCurrentIndex(slidIn: slidIn)
     }
 
     private func loadNeighborPreviews() {
@@ -1131,7 +1264,7 @@ struct PhotoDetailView: View {
         let options = PHImageRequestOptions()
         options.deliveryMode = .opportunistic
         options.resizeMode = .fast
-        // Swiping must not start iCloud downloads for photos that may never be opened.
+        // iCloud originals are left to downloadCloudNeighbors.
         options.isNetworkAccessAllowed = false
         // Half the screen's pixels is enough for a moving image and a quarter of the memory.
         let side = Self.screenImageDimension / 2
@@ -1146,43 +1279,97 @@ struct PhotoDetailView: View {
                 targetSize: CGSize(width: side, height: side),
                 contentMode: .aspectFit,
                 options: options
-            ) { image, _ in
-                guard let image else { return }
+            ) { image, info in
+                let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+                let isInCloud = (info?[PHImageResultIsInCloudKey] as? Bool) ?? false
                 Task { @MainActor in
                     guard self.assetContentGeneration == contentGeneration else { return }
-                    self.neighborPreviews[step] = NeighborPreview(assetIdentifier: identifier, image: image)
+                    if let image {
+                        self.neighborPreviews[step] = NeighborPreview(assetIdentifier: identifier, image: image)
+                    }
+                    if !isDegraded, isInCloud, asset.mediaType == .image {
+                        self.cloudNeighbors[step] = asset
+                        self.downloadCloudNeighbors()
+                    }
                 }
             }
             neighborRequestIDs.append(requestID)
         }
     }
 
+    /// Fetches adjacent iCloud photos so the next swipe lands on a sharp image. Waits
+    /// for the photo on screen, which must not share its bandwidth.
+    private func downloadCloudNeighbors() {
+        guard displayedPhase == .loaded, !cloudNeighbors.isEmpty,
+              NetworkReachability.shared.allowsSpeculativeDownloads else { return }
+        let contentGeneration = assetContentGeneration
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .highQualityFormat
+        options.resizeMode = .exact
+        options.isNetworkAccessAllowed = true
+
+        for (step, asset) in cloudNeighbors {
+            let requestID = PHImageManager.default().requestImage(
+                for: asset,
+                targetSize: Self.targetSize(for: asset, maxDimension: Self.screenImageDimension),
+                contentMode: .aspectFit,
+                options: options
+            ) { image, _ in
+                guard let image else { return }
+                Task { @MainActor in
+                    guard self.assetContentGeneration == contentGeneration else { return }
+                    self.neighborPreviews[step] = NeighborPreview(assetIdentifier: asset.localIdentifier, image: image)
+                }
+            }
+            neighborRequestIDs.append(requestID)
+        }
+        cloudNeighbors = [:]
+    }
+
+    private static func targetSize(for asset: PHAsset, maxDimension: CGFloat) -> CGSize {
+        CGSize(
+            width: max(1, min(CGFloat(asset.pixelWidth), maxDimension)),
+            height: max(1, min(CGFloat(asset.pixelHeight), maxDimension))
+        )
+    }
+
     private func cancelNeighborRequests() {
         neighborRequestIDs.forEach(PHImageManager.default().cancelImageRequest)
         neighborRequestIDs = []
+        cloudNeighbors = [:]
     }
 
     private func dismissViewer() {
+        cellLocator.reveal(item: currentIndex)
+        cellFrame = currentCellFrame()
         withAnimation(.spring(response: 0.35, dampingFraction: 0.9)) {
+            isExpanded = false
+            offset = .zero
+            infoPanelProgress = 0
             isPresented = false
         }
+    }
+
+    private func currentCellFrame() -> CGRect? {
+        UIAccessibility.isReduceMotionEnabled ? nil : cellLocator.frame(ofItem: currentIndex)
+    }
+
+    /// Until expanded, covers the photo's grid cell with the same square crop the
+    /// cell shows, so opening and closing move one continuous picture.
+    private func zoomedToCell(_ content: some View, asset: PHAsset, page: CGRect) -> some View {
+        let cell = isExpanded ? nil : cellFrame
+        let photo = AVMakeRect(aspectRatio: pixelSize(of: asset), insideRect: page)
+        let side = max(1, min(photo.width, photo.height))
+        return content
+            .frame(width: page.width, height: page.height)
+            .frame(width: cell == nil ? page.width : side, height: cell == nil ? page.height : side)
+            .clipped()
+            .scaleEffect(cell.map { $0.width / side } ?? 1)
+            .offset(x: cell.map { $0.midX - page.midX } ?? 0, y: cell.map { $0.midY - page.midY } ?? 0)
     }
     
     // MARK: - Content Views
     
-    @ViewBuilder
-    private func neighborPreview(_ step: Int, pageWidth: CGFloat) -> some View {
-        if horizontalOffset * CGFloat(step) < 0, let preview = neighborPreviews[step] {
-            Image(uiImage: preview.image)
-                .resizable()
-                .scaledToFit()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .offset(x: horizontalOffset + CGFloat(step) * (pageWidth + Self.pageSpacing))
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
-    }
-
     @ViewBuilder
     private func photoContent(geometry: GeometryProxy) -> some View {
         if let asset = currentAsset {
@@ -1193,23 +1380,71 @@ struct PhotoDetailView: View {
                     imageContent(asset: asset, geometry: geometry)
                 }
             }
-            .offset(x: horizontalOffset)
+            .modifier(PageOffset(position: pagePosition))
         }
     }
     
-    @ViewBuilder
+    /// Mounted before any image arrives, so swiping and closing always work.
     private func imageContent(asset: PHAsset, geometry: GeometryProxy) -> some View {
-        if let image = fullImage {
-            let zoomableView = ZoomableImageView(
-                image: image,
-                scale: $scale,
-                onDoubleTap: {},
-                onSingleTap: {
-                    if isInfoPanelVisible {
-                        withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
-                            infoPanelProgress = 0
-                        }
+        ZoomableImageView(
+            image: preview.image,
+            photoIdentifier: asset.localIdentifier,
+            photoSize: pixelSize(of: asset),
+            isLive: asset.playbackStyle == .livePhoto,
+            livePhoto: livePhoto,
+            isLivePlaying: $isLivePlaying,
+            isZoomed: $isZoomed,
+            onSingleTap: {
+                if isInfoPanelVisible {
+                    withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
+                        infoPanelProgress = 0
                     }
+                } else {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        isPhotoChromeHidden.toggle()
+                    }
+                }
+            },
+            onLivePress: { isPressed in
+                if isPressed {
+                    playLivePhoto()
+                } else {
+                    // A download keeps going, so the next press plays at once.
+                    isLivePlaying = false
+                }
+            },
+            onDragChanged: { translation in
+                handleUIKitDragChanged(translation: translation, panelHeight: infoPanelHeight(for: geometry))
+            },
+            onDragEnded: { translation, velocity in
+                handleUIKitDragEnded(translation: translation, velocity: velocity, pageWidth: geometry.size.width)
+            }
+        )
+        .accessibilityElement()
+        .accessibilityLabel(asset.creationDate.map(formatDateTime) ?? L10n.PhotoGrid.itemPhoto)
+        .accessibilityAddTraits(.isImage)
+    }
+
+    private func pixelSize(of asset: PHAsset) -> CGSize {
+        CGSize(width: asset.pixelWidth, height: asset.pixelHeight)
+    }
+    
+    private func videoContent(asset: PHAsset, geometry: GeometryProxy) -> some View {
+        let aspectRatio = CGFloat(asset.pixelWidth) / CGFloat(asset.pixelHeight)
+        
+        return ZStack {
+            // The poster stays below the player, whose layer is clear until its first frame.
+            if let image = preview.image {
+                Color.clear
+                    .aspectRatio(aspectRatio, contentMode: .fit)
+                    .overlay { Image(uiImage: image).resizable().scaledToFit() }
+            }
+            
+            // Fills the page, so gestures also work beside the video and while it loads.
+            NativeVideoPlayerView(
+                player: player,
+                onTap: {
+                    handleVideoTap()
                 },
                 onDragChanged: { translation in
                     handleUIKitDragChanged(translation: translation, panelHeight: infoPanelHeight(for: geometry))
@@ -1218,109 +1453,52 @@ struct PhotoDetailView: View {
                     handleUIKitDragEnded(translation: translation, velocity: velocity, pageWidth: geometry.size.width)
                 }
             )
-            .accessibilityElement()
-            .accessibilityLabel(asset.creationDate.map(formatDateTime) ?? L10n.PhotoGrid.itemPhoto)
-            .accessibilityAddTraits(.isImage)
-            .onChange(of: scale) { _, newScale in
-                guard newScale > 1.05, !didRequestZoomResolution,
-                      max(asset.pixelWidth, asset.pixelHeight) > Int(Self.screenImageDimension) else { return }
-                didRequestZoomResolution = true
-                loadFullImage(for: asset, maxDimension: Self.maxDisplayImageDimension)
-            }
             
-            if shouldUseGeometryEffect {
-                zoomableView
-                    .matchedGeometryEffect(id: geometryId(for: asset), in: namespace)
-            } else {
-                zoomableView
+            if let player {
+                VideoControlsOverlay(
+                    player: player,
+                    duration: asset.duration,
+                    isPlaying: $isVideoPlaying,
+                    isVisible: $showVideoControls
+                )
+                .aspectRatio(aspectRatio, contentMode: .fit)
             }
-        } else if imageLoadFailed {
-            Button {
-                if let requestID = imageRequestID {
-                    PHImageManager.default().cancelImageRequest(requestID)
-                    imageRequestID = nil
-                }
-                imageLoadFailed = false
-                loadFullImage(for: asset, maxDimension: Self.screenImageDimension)
-            } label: {
-                VStack(spacing: 8) {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 30))
-                    Text(L10n.InitialSetup.retry)
-                        .font(.subheadline)
-                }
-                .foregroundColor(.white)
-            }
-            .buttonStyle(.plain)
-        } else {
-            ProgressView()
-                .scaleEffect(1.5)
-                .tint(.white)
         }
     }
-    
-    @ViewBuilder
-    private func videoContent(asset: PHAsset, geometry: GeometryProxy) -> some View {
-        let aspectRatio = CGFloat(asset.pixelWidth) / CGFloat(asset.pixelHeight)
-        
-        ZStack {
-            // Thumbnail placeholder while video loads
-            if let image = fullImage, player == nil {
-                let thumbnailImage = Image(uiImage: image).resizable().aspectRatio(contentMode: .fit)
-                if shouldUseGeometryEffect {
-                    thumbnailImage.matchedGeometryEffect(id: geometryId(for: asset), in: namespace)
-                } else {
-                    thumbnailImage
-                }
-            }
-            
-            // Native video player with custom controls
-            if let player = player {
-                let videoContainer = ZStack {
-                    NativeVideoPlayerView(
-                        player: player,
-                        aspectRatio: aspectRatio,
-                        onTap: {
-                            handleVideoTap()
-                        },
-                        onDragChanged: { translation in
-                            handleUIKitDragChanged(translation: translation, panelHeight: infoPanelHeight(for: geometry))
-                        },
-                        onDragEnded: { translation, velocity in
-                            handleUIKitDragEnded(translation: translation, velocity: velocity, pageWidth: geometry.size.width)
-                        }
-                    )
-                    .aspectRatio(aspectRatio, contentMode: .fit)
-                    
-                    // Controls overlay
-                    VideoControlsOverlay(
-                        player: player,
-                        duration: asset.duration,
-                        isPlaying: $isVideoPlaying,
-                        isVisible: $showVideoControls
-                    )
-                    .aspectRatio(aspectRatio, contentMode: .fit)
-                }
-                .onAppear {
-                    player.play()
-                    isVideoPlaying = true
-                }
-                
-                if shouldUseGeometryEffect {
-                    videoContainer.matchedGeometryEffect(id: geometryId(for: asset), in: namespace)
-                } else {
-                    videoContainer
-                }
-            } else if isVideoLoading {
-                // Loading indicator
-                ProgressView()
-                    .scaleEffect(1.5)
-                    .tint(.white)
-            } else if fullImage == nil {
-                ProgressView()
-                    .scaleEffect(1.5)
-                    .tint(.white)
-            }
+
+    // MARK: - Load Status
+
+    private var displayedPhase: MediaLoadPhase {
+        guard currentAsset?.mediaType == .video else {
+            return preview.phase == .loaded ? livePhotoPhase : preview.phase
+        }
+        return videoPhase == .loaded && isVideoBuffering ? .loading(progress: nil) : videoPhase
+    }
+
+    /// Bottom-trailing over a picture, centered while there is nothing to look at.
+    private var loadBadge: some View {
+        MediaLoadBadge(phase: displayedPhase, retry: retryLoading)
+            // Each photo restarts the reveal delay.
+            .id(assetContentGeneration)
+            .padding(16)
+            // Clear of the playback position and time labels.
+            .padding(.bottom, player == nil ? 0 : 64)
+            .frame(
+                maxWidth: .infinity, maxHeight: .infinity,
+                alignment: preview.image == nil ? .center : .bottomTrailing
+            )
+            .modifier(PageOffset(position: pagePosition))
+            .opacity((1 - dragProgress) * (1 - infoPanelProgress))
+    }
+
+    private func retryLoading() {
+        guard let asset = currentAsset else { return }
+        if asset.mediaType == .video {
+            loadVideo(for: asset)
+        } else if preview.phase == .loaded {
+            playLivePhoto()
+        } else {
+            loadImage(for: asset, maxDimension: Self.screenImageDimension)
         }
     }
     
@@ -1347,13 +1525,17 @@ struct PhotoDetailView: View {
                     }
                 }
                 Spacer()
+                if currentAsset?.playbackStyle == .livePhoto {
+                    topBarButton(L10n.PhotoDetail.playLivePhoto, symbol: "livephoto", action: playLivePhoto)
+                }
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
             Spacer()
         }
         .environment(\.colorScheme, .dark)
-        .opacity(1 - dragProgress)
+        .opacity(isChromeVisible ? 1 - dragProgress : 0)
+        .allowsHitTesting(isChromeVisible)
     }
 
     private func topBarButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
@@ -1381,12 +1563,15 @@ struct PhotoDetailView: View {
         
         ScrollView(showsIndicators: false) {
             VStack(spacing: 16) {
-                mainInfoCard
+                if isInfoPanelMounted {
+                    mainInfoCard
+                        .transition(.identity)
+                }
                 
                 // MapKit allocates a Metal renderer and tile caches per instance; build
                 // it only while the panel is on screen, not for every swiped photo.
                 if let loc = location, isInfoPanelVisible {
-                    LocationMapView(coordinate: loc.coordinate, locationName: locationName, thumbnail: fullImage)
+                    LocationMapView(coordinate: loc.coordinate, locationName: locationName, thumbnail: preview.image)
                         .background(cardBackground)
                         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                         // Map(initialPosition:) ignores later coordinate changes.
@@ -1439,6 +1624,7 @@ struct PhotoDetailView: View {
                 .shadow(color: .black.opacity(0.3), radius: 20, y: -5)
         )
         .offset(y: geometry.size.height - panelHeight + infoPanelCurrentOffset(for: geometry))
+        .accessibilityHidden(!isInfoPanelVisible)
     }
     
     private var mainInfoCard: some View {
@@ -1456,6 +1642,7 @@ struct PhotoDetailView: View {
                     .font(.subheadline)
                     .foregroundColor(.secondary)
                     .lineLimit(1)
+                    .redacted(reason: isFileInfoLoaded ? [] : .placeholder)
                 if let status = currentAsset.flatMap({ HashManager.shared.syncStatusCache[$0.localIdentifier] }) {
                     Label(status.localizedTitle, systemImage: status.symbolName)
                         .font(.subheadline)
@@ -1561,16 +1748,19 @@ struct PhotoDetailView: View {
     
     // MARK: - Asset Lifecycle
     
-    private func loadCurrentAsset() {
+    private func loadCurrentAsset(placeholder: UIImage? = nil) {
         guard let asset = currentAsset else { return }
+        preview = PhotoPreviewState(
+            placeholder: placeholder ?? ThumbnailCache.shared.cachedThumbnail(
+                for: asset.localIdentifier, targetSize: thumbnailTargetSize
+            ),
+            photoSize: pixelSize(of: asset)
+        )
+        didRequestZoomResolution = false
+        loadImage(for: asset, maxDimension: Self.screenImageDimension)
         if asset.mediaType == .video {
-            loadVideoThumbnail(for: asset)
             loadVideo(for: asset)
-        } else {
-            didRequestZoomResolution = false
-            loadFullImage(for: asset, maxDimension: Self.screenImageDimension)
         }
-        loadMetadata(for: asset)
         loadNeighborPreviews()
         // The panel stays open across navigation, so the new asset needs its
         // place and EXIF details right away.
@@ -1591,6 +1781,15 @@ struct PhotoDetailView: View {
             PHImageManager.default().cancelImageRequest(requestID)
             imageRequestID = nil
         }
+        if let requestID = videoRequestID {
+            PHImageManager.default().cancelImageRequest(requestID)
+            videoRequestID = nil
+        }
+        if let requestID = livePhotoRequestID {
+            PHImageManager.default().cancelImageRequest(requestID)
+            livePhotoRequestID = nil
+        }
+        playerStatusObservation = nil
         player?.pause()
         player = nil
         if let observer = playerEndObserver {
@@ -1602,13 +1801,15 @@ struct PhotoDetailView: View {
     private func resetAssetStates() {
         currentAsset = nil
         currentContentRevision = nil
-        fullImage = nil
-        imageLoadFailed = false
-        scale = 1.0
+        preview = PhotoPreviewState()
         offset = .zero
         dragProgress = 0
         currentDragMode = .none
-        isVideoLoading = false
+        livePhoto = nil
+        livePhotoPhase = .loaded
+        isLivePlaying = false
+        videoPhase = .loaded
+        isVideoBuffering = false
         isVideoPlaying = false
         showVideoControls = true
         location = nil
@@ -1619,28 +1820,46 @@ struct PhotoDetailView: View {
         isExifLoaded = false
         fileName = nil
         fileSize = nil
+        isFileInfoLoaded = false
     }
     
     // MARK: - Data Loading
     
-    private func loadFullImage(for asset: PHAsset, maxDimension: CGFloat) {
+    /// Zooming in needs more pixels than the screen-sized image. It waits for that
+    /// image first, so an iCloud download in progress is not restarted.
+    private func loadZoomResolutionIfNeeded() {
+        guard isZoomed, !didRequestZoomResolution, preview.phase == .loaded,
+              let asset = currentAsset, asset.mediaType == .image,
+              max(asset.pixelWidth, asset.pixelHeight) > Int(Self.screenImageDimension) else { return }
+        didRequestZoomResolution = true
+        loadImage(for: asset, maxDimension: Self.maxDisplayImageDimension)
+    }
+
+    private func loadImage(for asset: PHAsset, maxDimension: CGFloat) {
+        imageLoadGeneration &+= 1
+        let requestGeneration = imageLoadGeneration
         if let requestID = imageRequestID {
             PHImageManager.default().cancelImageRequest(requestID)
         }
-        imageLoadGeneration &+= 1
-        let requestGeneration = imageLoadGeneration
+        preview.startLoading()
+        let isVideo = asset.mediaType == .video
         let options = PHImageRequestOptions()
-        options.deliveryMode = .highQualityFormat
-        options.isNetworkAccessAllowed = true
-        options.isSynchronous = false
+        // Delivers the low-quality version stored on the device first, so an iCloud
+        // photo is visible while its original downloads.
+        options.deliveryMode = .opportunistic
+        // A video's poster is covered by the player, which downloads the video itself.
+        options.isNetworkAccessAllowed = !isVideo
         options.resizeMode = .exact
+        options.progressHandler = { progress, _, _, _ in
+            Task { @MainActor in
+                guard self.imageLoadGeneration == requestGeneration else { return }
+                self.preview.updateProgress(progress)
+            }
+        }
 
         // A bounded PhotoKit image is sufficient for a sharp screen/zoom preview.
         // The original file remains untouched for uploads and metadata extraction.
-        let targetSize = CGSize(
-            width: max(1, min(CGFloat(asset.pixelWidth), maxDimension)),
-            height: max(1, min(CGFloat(asset.pixelHeight), maxDimension))
-        )
+        let targetSize = Self.targetSize(for: asset, maxDimension: maxDimension)
 
         imageRequestID = PHImageManager.default().requestImage(
             for: asset,
@@ -1648,52 +1867,66 @@ struct PhotoDetailView: View {
             contentMode: .aspectFit,
             options: options
         ) { image, info in
-            let isCancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
             let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
             let errorDescription = (info?[PHImageErrorKey] as? Error)?.localizedDescription ?? "no image returned"
-            guard !isCancelled else { return }
 
             Task { @MainActor in
-                guard self.isPresented,
-                      self.imageLoadGeneration == requestGeneration,
-                      asset.localIdentifier == self.currentAsset?.localIdentifier else { return }
-                if let image {
-                    self.fullImage = image
-                } else if !isDegraded {
-                    guard self.fullImage == nil else {
-                        // A failed zoom upgrade keeps the preview; zooming again retries.
-                        self.didRequestZoomResolution = false
-                        return
+                // Our own cancellations advance the generation first, so a missing
+                // image that passes this check is a failure.
+                guard self.isPresented, self.imageLoadGeneration == requestGeneration else { return }
+                if isDegraded {
+                    if let image { self.preview.receivePreview(image) }
+                    return
+                }
+                self.preview.finish(with: image)
+                if image != nil {
+                    self.loadZoomResolutionIfNeeded()
+                } else {
+                    // Zooming in again retries a failed zoom upgrade.
+                    self.didRequestZoomResolution = false
+                    if !isVideo {
+                        logWarning("Unable to load photo preview: \(errorDescription)", category: .app)
                     }
-                    self.imageLoadFailed = true
-                    logWarning("Unable to load photo preview: \(errorDescription)", category: .app)
                 }
             }
         }
     }
     
-    private func loadVideoThumbnail(for asset: PHAsset) {
+    private func playLivePhoto() {
+        guard let asset = currentAsset else { return }
+        isLivePlaying = true
+        guard livePhoto == nil else { return }
+        if case .loading = livePhotoPhase { return }
+        livePhotoPhase = .loading(progress: nil)
         let contentGeneration = assetContentGeneration
-        let options = PHImageRequestOptions()
-        options.deliveryMode = .highQualityFormat
+        
+        let options = PHLivePhotoRequestOptions()
         options.isNetworkAccessAllowed = true
-        
-        let targetSize = CGSize(
-            width: UIScreen.main.bounds.width * UIScreen.main.scale,
-            height: UIScreen.main.bounds.height * UIScreen.main.scale
-        )
-        
-        PHImageManager.default().requestImage(
-            for: asset,
-            targetSize: targetSize,
-            contentMode: .aspectFit,
-            options: options
-        ) { image, info in
+        // A single result that always includes the video part.
+        options.deliveryMode = .highQualityFormat
+        options.progressHandler = { progress, _, _, _ in
             Task { @MainActor in
                 guard self.assetContentGeneration == contentGeneration,
-                      asset.localIdentifier == self.currentAsset?.localIdentifier else { return }
-                if let image {
-                    self.fullImage = image
+                      case .loading = self.livePhotoPhase else { return }
+                self.livePhotoPhase = .loading(progress: progress)
+            }
+        }
+        
+        let side = Self.screenImageDimension
+        livePhotoRequestID = PHImageManager.default().requestLivePhoto(
+            for: asset,
+            targetSize: CGSize(width: side, height: side),
+            contentMode: .aspectFit,
+            options: options
+        ) { result, info in
+            let errorDescription = (info?[PHImageErrorKey] as? Error)?.localizedDescription ?? "no Live Photo returned"
+            Task { @MainActor in
+                guard self.assetContentGeneration == contentGeneration else { return }
+                self.livePhoto = result
+                self.livePhotoPhase = result == nil ? .failed : .loaded
+                if result == nil {
+                    self.isLivePlaying = false
+                    logWarning("Unable to load Live Photo: \(errorDescription)", category: .app)
                 }
             }
         }
@@ -1701,21 +1934,37 @@ struct PhotoDetailView: View {
     
     private func loadVideo(for asset: PHAsset) {
         let contentGeneration = assetContentGeneration
-        isVideoLoading = true
+        videoPhase = .loading(progress: nil)
         
         let options = PHVideoRequestOptions()
         options.isNetworkAccessAllowed = true
         options.deliveryMode = .automatic
+        options.progressHandler = { progress, _, _, _ in
+            Task { @MainActor in
+                guard self.assetContentGeneration == contentGeneration,
+                      case .loading = self.videoPhase else { return }
+                self.videoPhase = .loading(progress: progress)
+            }
+        }
         
-        PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { playerItem, info in
+        videoRequestID = PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { playerItem, info in
+            let errorDescription = (info?[PHImageErrorKey] as? Error)?.localizedDescription ?? "no video returned"
             Task { @MainActor in
                 guard self.assetContentGeneration == contentGeneration,
                       asset.localIdentifier == self.currentAsset?.localIdentifier else { return }
-                self.isVideoLoading = false
+                self.videoPhase = playerItem == nil ? .failed : .loaded
                 
                 if let playerItem = playerItem {
                     let avPlayer = AVPlayer(playerItem: playerItem)
                     self.player = avPlayer
+                    self.playerStatusObservation = avPlayer.observe(\.timeControlStatus) { observed, _ in
+                        Task { @MainActor in
+                            guard observed === self.player else { return }
+                            self.isVideoBuffering = observed.timeControlStatus == .waitingToPlayAtSpecifiedRate
+                        }
+                    }
+                    avPlayer.play()
+                    self.isVideoPlaying = true
                     
                     self.playerEndObserver = NotificationCenter.default.addObserver(
                         forName: .AVPlayerItemDidPlayToEndTime,
@@ -1725,43 +1974,38 @@ struct PhotoDetailView: View {
                         avPlayer?.seek(to: .zero)
                         self.isVideoPlaying = false
                     }
+                } else {
+                    logWarning("Unable to load video: \(errorDescription)", category: .app)
                 }
             }
         }
     }
     
-    private func loadMetadata(for asset: PHAsset) {
+    private func loadFileInfo(for asset: PHAsset) {
         let contentGeneration = assetContentGeneration
-        location = asset.location
-        
         Task.detached(priority: .userInitiated) {
-            let resources = PHAssetResource.assetResources(for: asset)
-            guard let primaryResource = resources.first else { return }
-            
-            let resourceFilename = primaryResource.resolvedFilename(using: asset)
-            
+            let primaryResource = PHAssetResource.assetResources(for: asset).first
+            let resourceFilename = primaryResource?.resolvedFilename(using: asset)
+            // KVC fileSize avoids materializing the original just to show a
+            // size badge; requestData streaming here retained the whole file.
+            let fileSizeValue = (primaryResource?.value(forKey: "fileSize") as? CLong).map(Int64.init)
             await MainActor.run {
                 guard self.assetContentGeneration == contentGeneration else { return }
                 self.fileName = resourceFilename
-            }
-            
-            // KVC fileSize avoids materializing the original just to show a
-            // size badge; requestData streaming here retained the whole file.
-            let fileSizeValue = (primaryResource.value(forKey: "fileSize") as? CLong).map(Int64.init)
-            await MainActor.run {
-                guard self.assetContentGeneration == contentGeneration else { return }
                 self.fileSize = fileSizeValue
+                self.isFileInfoLoaded = true
             }
         }
     }
 
-    /// Reverse geocoding and EXIF need a network call and a content-editing input
-    /// (which downloads iCloud originals and holds a display-size image); load
-    /// them only when the info panel is opened, not for every swiped photo.
+    /// Everything only the info panel shows. Loaded when it is opened, not for every
+    /// swiped photo: the place name needs a network call and EXIF reads the original.
     private func loadPanelDetails(for asset: PHAsset) {
         let contentGeneration = assetContentGeneration
         guard panelDetailsGeneration != contentGeneration else { return }
         panelDetailsGeneration = contentGeneration
+        location = asset.location
+        loadFileInfo(for: asset)
 
         if let loc = location {
             Task.detached(priority: .utility) {
@@ -1978,7 +2222,6 @@ struct LocationMapView: View {
 
 // MARK: - Preview
 #Preview {
-    @Previewable @Namespace var namespace
     @Previewable @State var isPresented = true
     
     ZStack {

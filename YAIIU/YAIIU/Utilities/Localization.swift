@@ -511,6 +511,9 @@ enum L10n {
         static var skipForward: String { "photoDetail.skipForward".localized }
         static var speed: String { "photoDetail.speed".localized }
         static var position: String { "photoDetail.position".localized }
+        static var loading: String { "photoDetail.loading".localized }
+        static var loadFailed: String { "photoDetail.loadFailed".localized }
+        static var playLivePhoto: String { "photoDetail.playLivePhoto".localized }
     }
     
     // MARK: - Friendly Errors
