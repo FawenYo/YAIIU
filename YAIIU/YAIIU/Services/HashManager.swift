@@ -414,7 +414,7 @@ class HashManager: ObservableObject {
     @Published var processedAssetsCount: Int = 0
     @Published var statusMessage: String = ""
     
-    @Published var syncStatusCache: [String: PhotoSyncStatus] = [:]
+    @Published var syncStatusCache = PhotoStatusTable()
     /// Bumped only when `syncStatusCache` may change uploaded membership.
     /// Hash-phase transitions (processing/pending/error) do not.
     @Published private(set) var countAffectingStatusGeneration = 0
@@ -478,7 +478,7 @@ class HashManager: ObservableObject {
     private var statusFlushTask: Task<Void, Never>?
 
     @MainActor
-    private lazy var statusRefresh = CoalescingRefresh<[String: PhotoSyncStatus]>(
+    private lazy var statusRefresh = CoalescingRefresh<PhotoStatusTable>(
         load: { completion in
             DatabaseManager.shared.getAllSyncStatusAsync(completion: completion)
         },
@@ -535,7 +535,7 @@ class HashManager: ObservableObject {
             suppressProvisionalStatusUntilNewRunCompletes = true
             hasLoadedSyncStatusCache = false
             isSyncStatusCacheReady = false
-            replaceSyncStatusCache([:])
+            replaceSyncStatusCache(PhotoStatusTable())
             pendingICloudIdUpdates.removeAll()
             if hasActivePipeline { stopProcessing() }
         }
@@ -574,7 +574,7 @@ class HashManager: ObservableObject {
     }
 
     @MainActor
-    private func applyStatusSnapshot(_ statusMap: [String: PhotoSyncStatus]) {
+    private func applyStatusSnapshot(_ statusMap: PhotoStatusTable) {
         hasLoadedSyncStatusCache = true
         isSyncStatusCacheReady = true
         guard statusMap != syncStatusCache else {
@@ -586,7 +586,7 @@ class HashManager: ObservableObject {
 
     /// Wholesale replacements are authoritative: buffered per-asset statuses
     /// must not be merged on top of them.
-    private func replaceSyncStatusCache(_ statusMap: [String: PhotoSyncStatus]) {
+    private func replaceSyncStatusCache(_ statusMap: PhotoStatusTable) {
         bufferedStatuses.removeAll()
         syncStatusCache = statusMap
         countAffectingStatusGeneration &+= 1
@@ -619,7 +619,7 @@ class HashManager: ObservableObject {
         if !statuses.isEmpty {
             let cache = syncStatusCache
             let replacesUploaded = statuses.keys.contains { cache[$0] == .uploaded }
-            syncStatusCache.merge(statuses) { $1 }
+            syncStatusCache.merge(statuses)
             if replacesUploaded { countAffectingStatusGeneration &+= 1 }
         }
         if let processed {

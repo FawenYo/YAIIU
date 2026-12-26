@@ -1873,9 +1873,9 @@ struct PhotoGridView: View {
             var notUploadedIndices: [Int] = []
             notUploadedIndices.reserveCapacity(identifiers.count / 4)
             var uploadedCount = 0
-            for (index, id) in identifiers.enumerated() {
+            for index in identifiers.indices {
                 if Task.isCancelled { return }
-                if statusCache[id] == .uploaded {
+                if statusCache[identifiers.key(at: index)] == .uploaded {
                     uploadedCount += 1
                 } else {
                     notUploadedIndices.append(index)
@@ -1903,9 +1903,9 @@ struct PhotoGridView: View {
                 notUploadedIndices.removeAll(keepingCapacity: true)
                 uploadedCount = 0
                 statusEntryCount = latestStatuses.count
-                for (index, id) in identifiers.enumerated() {
+                for index in identifiers.indices {
                     if Task.isCancelled { return }
-                    if latestStatuses[id] == .uploaded {
+                    if latestStatuses[identifiers.key(at: index)] == .uploaded {
                         uploadedCount += 1
                     } else {
                         notUploadedIndices.append(index)
@@ -2180,7 +2180,7 @@ struct PhotoGridView: View {
         // The in-memory identifier snapshot avoids PhotoKit object faulting,
         // but is only position-compatible with the fetch it was built from.
         let manager = photoLibraryManager
-        let identifiers: [String]? =
+        let identifiers: PhotoIdentifierList? =
             fetchResult === manager.fetchResult &&
             manager.orderedIdentifiersGeneration == manager.assetFetchGeneration &&
             manager.orderedLocalIdentifiers.count == fetchResult.count
@@ -2333,7 +2333,7 @@ private struct PhotoGridItemView: View {
     let photoLibraryManager: PhotoLibraryManager
     /// Read in body rather than subscribed per cell, so a status flush costs
     /// no Combine delivery per cell.
-    let statusCache: [String: PhotoSyncStatus]
+    let statusCache: PhotoStatusTable
     let filteredFetchSnapshot: PhotoGridFetchStorage<PHFetchResult<PHAsset>>.Snapshot?
     let assetIndex: Int
     let isSelectionMode: Bool
