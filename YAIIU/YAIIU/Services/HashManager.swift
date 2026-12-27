@@ -743,6 +743,7 @@ class HashManager: ObservableObject {
             var unresolved: [String] = []
             var stats = ICloudMatchStats()
             for start in stride(from: 0, to: total, by: batchSize) {
+                await AppRuntimeState.shared.waitUntilForeground()
                 guard let self else { return }
                 guard !Task.isCancelled, self.isCurrentRun(runID), !self.shouldStop else {
                     await MainActor.run { self.finishProcessing(runID: runID) }
@@ -1066,6 +1067,8 @@ class HashManager: ObservableObject {
     /// Streams one asset's resources through SHA1 and records the result.
     /// A PhotoKit request slot is held only while bytes are being delivered.
     private func hashItem(identifier: String, stats: HashRunStats, runID: UUID) async {
+        // Items already in flight finish; the run resumes in the foreground.
+        await AppRuntimeState.shared.waitUntilForeground()
         guard isCurrentRun(runID), !shouldStop, !Task.isCancelled else { return }
 
         await MainActor.run {

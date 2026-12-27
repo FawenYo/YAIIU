@@ -69,6 +69,7 @@
 		RF0000010000000000000001 /* PHAssetResource+ResolvedFilename.swift in Sources */ = {isa = PBXBuildFile; fileRef = RF0000020000000000000001 /* PHAssetResource+ResolvedFilename.swift */; };
 		RF0000030000000000000001 /* PHAssetResource+ResolvedFilename.swift in Sources */ = {isa = PBXBuildFile; fileRef = RF0000020000000000000001 /* PHAssetResource+ResolvedFilename.swift */; };
 		DB0000010000000000000001 /* SQLiteConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB0000020000000000000001 /* SQLiteConnection.swift */; };
+		DQ0000010000000000000001 /* DatabaseQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = DQ0000020000000000000001 /* DatabaseQueue.swift */; };
 		DB0000030000000000000001 /* DatabaseModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB0000040000000000000001 /* DatabaseModels.swift */; };
 		DB0000050000000000000001 /* UploadRecordRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB0000060000000000000001 /* UploadRecordRepository.swift */; };
 		DB0000070000000000000001 /* HashCacheRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB0000080000000000000001 /* HashCacheRepository.swift */; };
@@ -77,6 +78,7 @@
 		NR0000010000000000000001 /* NetworkReachability.swift in Sources */ = {isa = PBXBuildFile; fileRef = NR0000020000000000000001 /* NetworkReachability.swift */; };
 		CI0000010000000000000001 /* CloudIdSyncService.swift in Sources */ = {isa = PBXBuildFile; fileRef = CI0000020000000000000001 /* CloudIdSyncService.swift */; };
 		BJ0000010000000000000001 /* BackgroundJournalCatchUp.swift in Sources */ = {isa = PBXBuildFile; fileRef = BJ0000020000000000000001 /* BackgroundJournalCatchUp.swift */; };
+		AR0000010000000000000001 /* AppRuntimeState.swift in Sources */ = {isa = PBXBuildFile; fileRef = AR0000020000000000000001 /* AppRuntimeState.swift */; };
 		LS0000010000000000000001 /* LanguageSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = LS0000020000000000000001 /* LanguageSettingsView.swift */; };
 		TS0000010000000000000001 /* SyncStreamParserTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = TS0000030000000000000001 /* SyncStreamParserTests.swift */; };
 		PJ0000040000000000000001 /* PhotoChangeCursorLockstepTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = PJ0000050000000000000001 /* PhotoChangeCursorLockstepTests.swift */; };
@@ -89,6 +91,7 @@
 		SR0000010000000000000001 /* CoalescingRefresh.swift in Sources */ = {isa = PBXBuildFile; fileRef = SR0000020000000000000001 /* CoalescingRefresh.swift */; };
 		FC0000010000000000000001 /* FavoriteChangeDetector.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC0000020000000000000001 /* FavoriteChangeDetector.swift */; };
 		ST0000010000000000000001 /* CoalescingRefreshTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ST0000020000000000000001 /* CoalescingRefreshTests.swift */; };
+		DQ0000030000000000000001 /* DatabaseQueueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DQ0000040000000000000001 /* DatabaseQueueTests.swift */; };
 		LW0000010000000000000001 /* LogFileWriterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LW0000020000000000000001 /* LogFileWriterTests.swift */; };
 		FT0000010000000000000001 /* FavoriteChangeDetectorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FT0000020000000000000001 /* FavoriteChangeDetectorTests.swift */; };
 		SC0000010000000000000001 /* PhotoLibraryStatusCount.swift in Sources */ = {isa = PBXBuildFile; fileRef = SC0000020000000000000001 /* PhotoLibraryStatusCount.swift */; };
@@ -195,6 +198,7 @@
 		BC7F352C2EFED90000747537 /* SharedLogTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedLogTypes.swift; sourceTree = "<group>"; };
 		RF0000020000000000000001 /* PHAssetResource+ResolvedFilename.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PHAssetResource+ResolvedFilename.swift"; sourceTree = "<group>"; };
 		DB0000020000000000000001 /* SQLiteConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SQLiteConnection.swift; sourceTree = "<group>"; };
+		DQ0000020000000000000001 /* DatabaseQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseQueue.swift; sourceTree = "<group>"; };
 		DB0000040000000000000001 /* DatabaseModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseModels.swift; sourceTree = "<group>"; };
 		DB0000060000000000000001 /* UploadRecordRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UploadRecordRepository.swift; sourceTree = "<group>"; };
 		DB0000080000000000000001 /* HashCacheRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HashCacheRepository.swift; sourceTree = "<group>"; };
@@ -204,6 +208,7 @@
 		BI0000020000000000000001 /* BuildInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BuildInfo.swift; sourceTree = "<group>"; };
 		CI0000020000000000000001 /* CloudIdSyncService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudIdSyncService.swift; sourceTree = "<group>"; };
 		BJ0000020000000000000001 /* BackgroundJournalCatchUp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundJournalCatchUp.swift; sourceTree = "<group>"; };
+		AR0000020000000000000001 /* AppRuntimeState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppRuntimeState.swift; sourceTree = "<group>"; };
 		LS0000020000000000000001 /* LanguageSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LanguageSettingsView.swift; sourceTree = "<group>"; };
 		L10000010000000000000001 /* ja */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ja; path = ja.lproj/Localizable.strings; sourceTree = "<group>"; };
 		L10000020000000000000001 /* ko */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ko; path = ko.lproj/Localizable.strings; sourceTree = "<group>"; };
@@ -229,6 +234,7 @@
 		SR0000020000000000000001 /* CoalescingRefresh.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoalescingRefresh.swift; sourceTree = "<group>"; };
 		FC0000020000000000000001 /* FavoriteChangeDetector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FavoriteChangeDetector.swift; sourceTree = "<group>"; };
 		ST0000020000000000000001 /* CoalescingRefreshTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoalescingRefreshTests.swift; sourceTree = "<group>"; };
+		DQ0000040000000000000001 /* DatabaseQueueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DatabaseQueueTests.swift; sourceTree = "<group>"; };
 		LW0000020000000000000001 /* LogFileWriterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LogFileWriterTests.swift; sourceTree = "<group>"; };
 		FT0000020000000000000001 /* FavoriteChangeDetectorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FavoriteChangeDetectorTests.swift; sourceTree = "<group>"; };
 		SC0000020000000000000001 /* PhotoLibraryStatusCount.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoLibraryStatusCount.swift; sourceTree = "<group>"; };
@@ -355,6 +361,7 @@
 				LP0000020000000000000001 /* LivePhotoLinkService.swift */,
 				CI0000020000000000000001 /* CloudIdSyncService.swift */,
 				BJ0000020000000000000001 /* BackgroundJournalCatchUp.swift */,
+				AR0000020000000000000001 /* AppRuntimeState.swift */,
 				A15000020000000000000001 /* CompositeInputStream.swift */,
 				2A00000E0000000000000001 /* ImmichAPIService.swift */,
 				NR0000020000000000000001 /* NetworkReachability.swift */,
@@ -443,6 +450,7 @@
 			isa = PBXGroup;
 			children = (
 				DB0000020000000000000001 /* SQLiteConnection.swift */,
+				DQ0000020000000000000001 /* DatabaseQueue.swift */,
 			);
 			path = Core;
 			sourceTree = "<group>";
@@ -494,6 +502,7 @@
 				CT0000020000000000000001 /* PhotoLibraryStatusCountTests.swift */,
 				FT0000020000000000000001 /* FavoriteChangeDetectorTests.swift */,
 				ST0000020000000000000001 /* CoalescingRefreshTests.swift */,
+				DQ0000040000000000000001 /* DatabaseQueueTests.swift */,
 				LW0000020000000000000001 /* LogFileWriterTests.swift */,
 				PU0000020000000000000001 /* PhotoGridFetchStorageTests.swift */,
 				PV0000020000000000000001 /* PhotoLibraryIndexGenerationTests.swift */,
@@ -655,6 +664,7 @@
 				PG0000010000000000000001 /* PhotoLibraryIndexGeneration.swift in Sources */,
 				2A0000110000000000000001 /* DatabaseManager.swift in Sources */,
 				DB0000010000000000000001 /* SQLiteConnection.swift in Sources */,
+				DQ0000010000000000000001 /* DatabaseQueue.swift in Sources */,
 				DB0000030000000000000001 /* DatabaseModels.swift in Sources */,
 				DB0000050000000000000001 /* UploadRecordRepository.swift in Sources */,
 				DB0000070000000000000001 /* HashCacheRepository.swift in Sources */,
@@ -699,6 +709,7 @@
 				BI0000010000000000000001 /* BuildInfo.swift in Sources */,
 				CI0000010000000000000001 /* CloudIdSyncService.swift in Sources */,
 				BJ0000010000000000000001 /* BackgroundJournalCatchUp.swift in Sources */,
+				AR0000010000000000000001 /* AppRuntimeState.swift in Sources */,
 				LS0000010000000000000001 /* LanguageSettingsView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -738,6 +749,7 @@
 				CT0000010000000000000001 /* PhotoLibraryStatusCountTests.swift in Sources */,
 				FT0000010000000000000001 /* FavoriteChangeDetectorTests.swift in Sources */,
 				ST0000010000000000000001 /* CoalescingRefreshTests.swift in Sources */,
+				DQ0000030000000000000001 /* DatabaseQueueTests.swift in Sources */,
 				LW0000010000000000000001 /* LogFileWriterTests.swift in Sources */,
 				PU0000010000000000000001 /* PhotoGridFetchStorageTests.swift in Sources */,
 				PV0000010000000000000001 /* PhotoLibraryIndexGenerationTests.swift in Sources */,

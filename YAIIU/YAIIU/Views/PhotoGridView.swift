@@ -1133,7 +1133,16 @@ struct PhotoGridView: View {
         }
     }
     
+    /// A background launch builds this view too, but the system may suspend the
+    /// app as soon as its background task ends. Read live: escaping closures
+    /// would capture a stale `scenePhase`.
+    private var isAppInBackground: Bool {
+        UIApplication.shared.applicationState == .background
+    }
+
     private func startBackgroundProcessing() {
+        // performAutoSync() runs again when the scene becomes active.
+        guard !isAppInBackground else { return }
         // Asset count zero is valid (all photos could be hidden or removed).
         // Wait until PhotoLibraryManager has a real fetch result before
         // creating an authoritative foreground persistent-change checkpoint.
@@ -1165,6 +1174,8 @@ struct PhotoGridView: View {
             await MainActor.run {
                 logDebug("Foreground PhotoKit preparation completed", category: .hash)
                 foregroundWorkPreparing = false
+                // Unacknowledged work is prepared again in the foreground.
+                guard !isAppInBackground else { return }
                 if hashManager.hasActivePipeline {
                     // Another legitimate hash run won admission while PhotoKit
                     // was preparing; leave the new work queued for the next pass.
@@ -2278,6 +2289,7 @@ struct PhotoGridView: View {
     // MARK: - Auto Sync
     
     private func performAutoSync() {
+        guard !isAppInBackground else { return }
         let serverURL = settingsManager.activeServerURL
         let apiKey = settingsManager.apiKey
 

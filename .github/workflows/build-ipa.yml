@@ -215,6 +215,14 @@ jobs:
           path: ${{ runner.temp }}/export/YAIIU.ipa
           retention-days: 14
 
+      - name: Upload dSYMs for crash symbolication
+        uses: actions/upload-artifact@v4
+        with:
+          name: YAIIU-AdHoc-dSYMs-${{ github.run_number }}
+          path: ${{ runner.temp }}/YAIIU.xcarchive/dSYMs
+          if-no-files-found: error
+          retention-days: 90
+
       - name: Cleanup keychain
         if: always()
         run: |
