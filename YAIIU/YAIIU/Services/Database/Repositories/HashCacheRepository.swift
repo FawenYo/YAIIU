@@ -1105,14 +1105,14 @@ final class HashCacheRepository {
         }
     }
     
-    func getAllSyncStatusAsync(uploadedResourceTypes: [String: Set<String>], hasServerCache: Bool, completion: @escaping ([String: PhotoSyncStatus]) -> Void) {
+    func getAllSyncStatusAsync(uploadedResourceTypes: [String: Set<String>], hasServerCache: Bool, completion: @escaping (PhotoStatusTable) -> Void) {
         connection.dbQueue.async { [weak self] in
             guard let self = self else {
-                DispatchQueue.main.async { completion([:]) }
+                DispatchQueue.main.async { completion(PhotoStatusTable()) }
                 return
             }
             
-            var statusMap: [String: PhotoSyncStatus] = [:]
+            var statusMap = PhotoStatusTable()
             var statement: OpaquePointer?
             
             let hashSql = "SELECT asset_id, is_on_server, checked_at, raw_hash, raw_on_server, has_raw FROM hash_cache;"

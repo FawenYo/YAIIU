@@ -249,9 +249,9 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
 
     /// Local identifiers in fetch order, built on demand for indexed filters
     /// and identity reconciliation. The default grid counts with bounded queries.
-    @Published private(set) var orderedLocalIdentifiers: [String] = []
+    @Published private(set) var orderedLocalIdentifiers = PhotoIdentifierList()
     
-    private var identifierScanTask: Task<[String]?, Never>?
+    private var identifierScanTask: Task<PhotoIdentifierList?, Never>?
     @MainActor private var identifierScanGeneration: Int?
     @MainActor private var wantsIdentifierSnapshot = false
     private var isFetchScheduled = false
@@ -463,7 +463,7 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
             }
             if !canReuseIdentifiers {
                 self.orderedIdentifiersGeneration = nil
-                self.orderedLocalIdentifiers = []
+                self.orderedLocalIdentifiers = PhotoIdentifierList()
             }
             self.fetchResultLock.lock()
             self._fetchResult = updatedResult
@@ -532,7 +532,7 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
 
     /// Use PhotoKit's native Favorites smart album, then map identifiers to the
     /// already-ordered main-library index. No PHAsset array is retained.
-    static func favoriteIndices(in orderedIdentifiers: [String]) -> [Int] {
+    static func favoriteIndices(in orderedIdentifiers: PhotoIdentifierList) -> [Int] {
         let favorites = PHAssetCollection.fetchAssetCollections(
             with: .smartAlbum, subtype: .smartAlbumFavorites, options: nil
         )
@@ -540,7 +540,7 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
         return indices(in: orderedIdentifiers, collection: collection)
     }
 
-    static func albumIndices(in orderedIdentifiers: [String], albumID: String) -> [Int] {
+    static func albumIndices(in orderedIdentifiers: PhotoIdentifierList, albumID: String) -> [Int] {
         let collections = PHAssetCollection.fetchAssetCollections(
             withLocalIdentifiers: [albumID], options: nil
         )
@@ -549,7 +549,7 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
         return indices(in: orderedIdentifiers, collection: collection)
     }
 
-    private static func indices(in orderedIdentifiers: [String], collection: PHAssetCollection) -> [Int] {
+    private static func indices(in orderedIdentifiers: PhotoIdentifierList, collection: PHAssetCollection) -> [Int] {
         let options = PHFetchOptions()
         options.includeHiddenAssets = false
         let assets = PHAsset.fetchAssets(in: collection, options: options)
@@ -563,7 +563,7 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
 
     /// Pure indexing helper: preserves the main grid's newest-first order and
     /// excludes limited-library-inaccessible/hidden assets.
-    static func matchingIndices(in orderedIdentifiers: [String], members: Set<String>) -> [Int] {
+    static func matchingIndices(in orderedIdentifiers: some Collection<String>, members: Set<String>) -> [Int] {
         var indices: [Int] = []
         indices.reserveCapacity(min(orderedIdentifiers.count, members.count))
         for (index, id) in orderedIdentifiers.enumerated() where members.contains(id) {
@@ -671,7 +671,7 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
         indexGeneration.recordReload()
         assetFetchGeneration &+= 1
         orderedIdentifiersGeneration = nil
-        orderedLocalIdentifiers = []
+        orderedLocalIdentifiers = PhotoIdentifierList()
         fetchResultLock.lock()
         _fetchResult = result
         fetchResultLock.unlock()
@@ -728,15 +728,15 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
     }
 
     @MainActor
-    private func startIdentifierScan(for result: PHFetchResult<PHAsset>) -> Task<[String]?, Never> {
+    private func startIdentifierScan(for result: PHFetchResult<PHAsset>) -> Task<PhotoIdentifierList?, Never> {
         identifierScanTask?.cancel()
         let expectedCount = result.count
-        let task = Task.detached(priority: .utility) { () -> [String]? in
+        let task = Task.detached(priority: .utility) { () -> PhotoIdentifierList? in
             // A PHFetchResult caches every batch it has served (~150 MB for a 100k
             // library). Read fixed windows, each from a fresh fetch released right
             // after, so at most one window's batches are alive at once.
             let chunkSize = 10_000
-            var identifiers: [String] = []
+            var identifiers = PhotoIdentifierList()
             identifiers.reserveCapacity(expectedCount)
             var start = 0
             while start < expectedCount {

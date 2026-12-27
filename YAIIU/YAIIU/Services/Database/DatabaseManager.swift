@@ -232,10 +232,10 @@ final class DatabaseManager {
         hashRepo.countNotUploadedVisibleAssets()
     }
 
-    func getAllSyncStatusAsync(completion: @escaping ([String: PhotoSyncStatus]) -> Void) {
+    func getAllSyncStatusAsync(completion: @escaping (PhotoStatusTable) -> Void) {
         connection.dbQueue.async { [weak self] in
             guard let self = self else {
-                DispatchQueue.main.async { completion([:]) }
+                DispatchQueue.main.async { completion(PhotoStatusTable()) }
                 return
             }
             
