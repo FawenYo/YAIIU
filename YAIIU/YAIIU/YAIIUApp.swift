@@ -8,6 +8,7 @@ struct YAIIUApp: App {
     @StateObject private var migrationManager = MigrationManager()
     
     init() {
+        AppRuntimeState.shared.startObserving()
         TemporaryFileCleanup.purgeStaleFiles()
         BackgroundJournalCatchUp.register()
     }

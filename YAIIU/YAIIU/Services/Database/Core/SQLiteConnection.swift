@@ -5,7 +5,7 @@ final class SQLiteConnection {
     static let shared = SQLiteConnection()
     
     private(set) var db: OpaquePointer?
-    let dbQueue = DispatchQueue(label: "com.fawenyo.yaiiu.database", qos: .userInitiated)
+    let dbQueue = DatabaseQueue(label: "com.fawenyo.yaiiu.database", qos: .userInitiated)
     
     private let dbName = "yaiiu.sqlite"
     private var isInitialized = false
