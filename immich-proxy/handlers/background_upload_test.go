@@ -225,6 +225,48 @@ func TestBackgroundUploadPreservesBytes(t *testing.T) {
 	}
 }
 
+func TestBackgroundUploadFilename(t *testing.T) {
+	quickTime := "\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00qt  "
+	for _, test := range []struct {
+		name, filename, encoding, contentType, start, wantName, wantType string
+	}{
+		{"encoded", "%E6%B8%AC%E8%A9%A6.MOV", "percent", "video/quicktime", quickTime, "測試.MOV", "video/quicktime"},
+		{"encoded quote and line break", "a%22b%0D%0AX-Injected: 1.png", "percent", "image/png", "png", `a"bX-Injected: 1.png`, "image/png"},
+		{"malformed encoding", "100%.png", "percent", "image/png", "png", "100%.png", "image/png"},
+		{"percent sign from an older app", "a%20b.png", "", "image/png", "png", "a%20b.png", "image/png"},
+		{"extension the proxy does not know", "DSC0001.HIF", "", "image/heif", "heif", "DSC0001.HIF", "image/heif"},
+		{"video name lost", "", "", "video/quicktime", quickTime, "upload.mov", "video/quicktime"},
+		{"video name cut off", "IMG_", "", "video/quicktime", quickTime, "IMG_.mov", "video/quicktime"},
+		{"photo name cut off after digits", "Screenshot 2026-12-28 at 10.00.00", "", "image/png", "png", "Screenshot 2026-12-28 at 10.00.00.png", "image/png"},
+		{"RAW name lost", "", "", "image/x-canon-cr3", "raw", "upload.cr3", "image/x-canon-cr3"},
+		{"video declared as a photo", "", "", "image/jpeg", quickTime, "upload.mov", "video/quicktime"},
+		{"video without any metadata", "", "", "", quickTime, "upload.mov", "video/quicktime"},
+		{"unknown file without any metadata", "", "", "", "data", "upload.jpg", "application/octet-stream"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fake, immich := newFakeImmich(t)
+			defer immich.Close()
+			content := test.start + strings.Repeat("0123456789", 1000)
+			req := httptest.NewRequest(http.MethodPost, "/api/assets/background", strings.NewReader(content))
+			for field, value := range map[string]string{
+				"X-Filename": test.filename, "X-Filename-Encoding": test.encoding, "X-Content-Type": test.contentType,
+			} {
+				if value != "" {
+					req.Header.Set(field, value)
+				}
+			}
+			BackgroundUploadHandler(immich.URL).ServeHTTP(httptest.NewRecorder(), req)
+			upload := <-fake.uploads
+			if upload["filename"] != test.wantName || upload["contentType"] != test.wantType {
+				t.Fatalf("uploaded as %q (%s)", upload["filename"], upload["contentType"])
+			}
+			if upload["file"] != content {
+				t.Fatal("file bytes changed")
+			}
+		})
+	}
+}
+
 // fakeImmich assigns IDs from the upload filename and records link requests.
 type fakeImmich struct {
 	uploads chan map[string]string

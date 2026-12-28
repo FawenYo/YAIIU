@@ -1342,8 +1342,9 @@ final class BackgroundUploadExtensionCore {
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("Bearer \(settings.apiKey)", forHTTPHeaderField: "Authorization")
 
+        let headerFilename = UploadFilenameHeader.encode(resolvedFilename)
         let deviceAssetId =
-            "\(resource.assetLocalIdentifier)-\(resourceTypeString(for: resource))-\(resolvedFilename)"
+            "\(resource.assetLocalIdentifier)-\(resourceTypeString(for: resource))-\(headerFilename)"
         req.setValue(deviceAssetId, forHTTPHeaderField: "X-Device-Asset-Id")
         req.setValue("ios-fawenyo-yaiiu", forHTTPHeaderField: "X-Device-Id")
         req.setValue(
@@ -1361,9 +1362,10 @@ final class BackgroundUploadExtensionCore {
             forHTTPHeaderField: "X-YAIIU-Asset-Version"
         )
         req.setValue(isFavorite ? "true" : "false", forHTTPHeaderField: "X-Is-Favorite")
+        req.setValue(headerFilename, forHTTPHeaderField: "X-Filename")
         req.setValue(
-            resolvedFilename,
-            forHTTPHeaderField: "X-Filename"
+            UploadFilenameHeader.encoding,
+            forHTTPHeaderField: UploadFilenameHeader.encodingField
         )
         req.setValue(
             mimeType(for: resource),
@@ -1527,8 +1529,12 @@ final class BackgroundUploadExtensionCore {
     }
 
     private func identity(for job: PHAssetResourceUploadJob) -> JobIdentity? {
+        // Jobs from builds before the encoding header carry the plain filename.
+        let filenameIsEncoded = job.destination.value(
+            forHTTPHeaderField: UploadFilenameHeader.encodingField
+        ) == UploadFilenameHeader.encoding
         if let value = job.destination.value(forHTTPHeaderField: "X-Device-Asset-Id"),
-           let identity = Self.parseDeviceAssetId(value) {
+           let identity = Self.parseDeviceAssetId(value, filenameIsEncoded: filenameIsEncoded) {
             return identity
         }
         if #unavailable(iOS 27.0) {
@@ -1544,7 +1550,7 @@ final class BackgroundUploadExtensionCore {
 
     private static let resourceTypeTokens = ["primary", "raw", "video", "heic", "png", "jpeg"]
 
-    private static func parseDeviceAssetId(_ value: String) -> JobIdentity? {
+    private static func parseDeviceAssetId(_ value: String, filenameIsEncoded: Bool) -> JobIdentity? {
         // Format: "<assetLocalIdentifier>-<resourceType>-<filename>". PhotoKit local
         // identifiers are opaque, so candidate splits are not format-validated; each
         // prefix is checked against the photo library, and only the header's real
@@ -1562,7 +1568,7 @@ final class BackgroundUploadExtensionCore {
                         JobIdentity(
                             assetLocalIdentifier: assetId,
                             resourceType: token,
-                            filename: filename
+                            filename: filenameIsEncoded ? UploadFilenameHeader.decode(filename) : filename
                         )
                     ))
                 }

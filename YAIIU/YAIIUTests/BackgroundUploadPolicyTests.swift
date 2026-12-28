@@ -2,6 +2,23 @@ import XCTest
 @testable import YAIIU
 
 final class BackgroundUploadPolicyTests: XCTestCase {
+    func testFilenamesSurviveUploadHeaders() {
+        for filename in [
+            "測試影片.MOV", "IMG_測試.MOV", "café.jpg", "👨‍👩‍👧.heic",
+            "Screenshot 2026-12-28 at 10.00.00\u{202F}AM.png", "100%.jpg", "a%20b.jpg"
+        ] {
+            let value = UploadFilenameHeader.encode(filename)
+            XCTAssertTrue(value.utf8.allSatisfy { (0x20...0x7E).contains($0) }, value)
+            XCTAssertEqual(UploadFilenameHeader.decode(value), filename)
+        }
+    }
+
+    func testPlainFilenamesStayReadableForOlderProxies() {
+        for filename in ["IMG_9336.MOV", "my photo (1).jpg"] {
+            XCTAssertEqual(UploadFilenameHeader.encode(filename), filename)
+        }
+    }
+
     func testAdjustmentVersionUsesWholeSecondsLikeImmich() {
         XCTAssertEqual(
             PhotoAssetAdjustmentVersion.make(adjustmentTimestamp: Date(timeIntervalSince1970: 1_714_566_896.75)),
