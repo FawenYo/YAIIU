@@ -6,7 +6,7 @@ import SQLite3
 /// that only launches the extension still reaches the current schema.
 /// Migration steps are append-only.
 enum DatabaseSchema {
-    static let version = 17
+    static let version = 18
 
     typealias Log = (LogLevel, String) -> Void
 
@@ -60,6 +60,7 @@ enum DatabaseSchema {
             if currentVersion < 15 { createLivePhotoLinksTable() }
             if currentVersion < 16 { migrateToV16() }
             if currentVersion < 17 { migrateToV17() }
+            if currentVersion < 18 { migrateToV18() }
 
             guard hasSchemaColumnsForCurrentVersion() else {
                 log(.error, "Database migration incomplete; retaining schema version \(currentVersion)")
@@ -341,6 +342,24 @@ enum DatabaseSchema {
             log(.info, "Migrating database to version 17: adding inventory burst frame flag")
             addColumnIfMissing("local_photo_assets", "is_burst_frame", "INTEGER NOT NULL DEFAULT 0")
             execute("UPDATE local_photo_inventory_state SET is_ready = 0 WHERE id = 1;")
+        }
+
+        /// Version 18: photos whose Immich copy was deleted before the app had
+        /// synced it stayed marked as uploaded, and the delete event is not sent
+        /// again. Recheck every mark that neither an upload receipt nor a cached
+        /// server asset explains.
+        private func migrateToV18() {
+            log(.info, "Migrating database to version 18: rechecking unexplained uploaded marks")
+            execute("""
+            WITH server_hashes(hash) AS (SELECT COALESCE(source_checksum, checksum) FROM server_assets_cache)
+            UPDATE hash_cache SET checked_at = NULL
+            WHERE (is_on_server = 1 AND sha1_hash NOT IN server_hashes AND NOT EXISTS (
+                    SELECT 1 FROM uploaded_assets u
+                    WHERE u.asset_id = hash_cache.asset_id AND u.resource_type != 'raw'))
+               OR (raw_on_server = 1 AND raw_hash NOT IN server_hashes AND NOT EXISTS (
+                    SELECT 1 FROM uploaded_assets u
+                    WHERE u.asset_id = hash_cache.asset_id AND u.resource_type = 'raw'));
+            """)
         }
 
         private func hasSchemaColumnsForCurrentVersion() -> Bool {

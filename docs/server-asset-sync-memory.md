@@ -36,6 +36,8 @@ that list never exceeds `ImmichAPIService.syncBatchSize` (1,000) entries.
   2. `ImmichAPIService.streamAssets` → `persistAssetBatch` per batch: build
      records and deleted IDs in stream order; on delta, invalidate the affected
      checksums of this batch; then `saveServerAssets` and `deleteServerAssets`.
+     The latter also rechecks photos whose upload receipt names a deleted ID,
+     because the cache may never have held that asset's checksum.
   3. `streamAssetMetadata` → `persistMetadataBatch` per batch: on delta,
      invalidate checksums whose source checksum changes; then
      `updateICloudIds`, `clearICloudIds`, `updateSourceChecksums`.

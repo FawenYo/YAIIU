@@ -464,6 +464,78 @@ final class ServerAssetSyncPersistenceTests: XCTestCase {
         XCTAssertEqual(restored.sourceChecksum, source)
     }
 
+    /// The delete event carries only the Immich ID, and the server cache cannot
+    /// always resolve it: background uploads finish without the app running, and
+    /// a trashed asset leaves the cache but still answers a re-upload.
+    func testPermanentDeleteOfUncachedUploadsMakesThemUploadableAgain() async throws {
+        let databaseURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("yaiiu-sync-\(UUID().uuidString).sqlite")
+        defer {
+            for suffix in ["", "-shm", "-wal"] {
+                try? FileManager.default.removeItem(atPath: databaseURL.path + suffix)
+            }
+        }
+        let connection = SQLiteConnection.testing(databasePath: databaseURL.path)
+        connection.ensureInitialized()
+        let hashes = HashCacheRepository(connection: connection)
+        let background = BackgroundUploadDatabase(testingDatabasePath: databaseURL.path)
+        let api = APIStub(operations: OperationRecorder(), metadataResets: 0)
+        let service = ServerAssetSyncService(apiService: api, dbManager: RepositoryStore(connection: connection))
+        func syncAndVerify(_ batch: [StreamAsset]) async -> Bool {
+            api.assetBatches = [batch]
+            guard case .success = await sync(service) else { return false }
+            return hashes.verifyHashCacheBatch(
+                identifiers: ["never-synced", "reuploaded", "kept"], ownerId: "owner-1"
+            ) != nil
+        }
+        func uploadInBackground(_ asset: String) {
+            background.createOrUpdateJob(
+                assetId: asset, resourceType: "jpeg", filename: "\(asset).jpg", status: .uploading
+            )
+            background.recordUploadedAsset(
+                assetId: asset, resourceType: "jpeg", filename: "\(asset).jpg",
+                immichId: "\(asset)-remote", fileSize: 0, isDuplicate: false
+            )
+            background.markJobStatus(assetId: asset, resourceType: "jpeg", status: .completed)
+        }
+
+        let cached = Self.streamAsset("reuploaded-remote")
+        for (asset, hash) in [
+            ("never-synced", "hash-1"),
+            ("reuploaded", try XCTUnwrap(ServerAssetSyncService.convertBase64ToHex(cached.checksum))),
+            ("kept", "hash-2"),
+        ] {
+            hashes.saveMultiResourceHashCache(
+                localIdentifier: asset, primaryHash: hash, rawHash: nil, hasRAW: false, modificationDate: nil
+            )
+        }
+        let firstSync = await syncAndVerify([cached])
+        XCTAssertTrue(firstSync)
+        XCTAssertEqual(background.getAllAssetsOnServer(), ["reuploaded"])
+
+        let trashSync = await syncAndVerify([StreamAsset(
+            id: cached.id, checksum: cached.checksum, originalFileName: nil, fileCreatedAt: nil,
+            type: nil, ownerId: "owner-1", deletedAt: "2026-11-01T00:00:00Z"
+        )])
+        XCTAssertTrue(trashSync)
+        ["never-synced", "reuploaded", "kept"].forEach(uploadInBackground)
+        XCTAssertEqual(background.getAllAssetsOnServer(), ["never-synced", "reuploaded", "kept"])
+
+        let deleteSync = await syncAndVerify([
+            .deleted(id: "never-synced-remote"), .deleted(id: "reuploaded-remote"),
+        ])
+        XCTAssertTrue(deleteSync)
+
+        XCTAssertEqual(background.getAllAssetsOnServer(), ["kept"])
+        // The extension must be able to track the replacement uploads.
+        for asset in ["never-synced", "reuploaded", "kept"] {
+            background.createOrUpdateJob(
+                assetId: asset, resourceType: "jpeg", filename: "\(asset).jpg", status: .uploading
+            )
+        }
+        XCTAssertEqual(background.getInflightJobKeys(), ["never-synced||jpeg", "reuploaded||jpeg"])
+    }
+
     func testTrashEventRetainsMetadataAndPermanentDeleteDoesNot() async throws {
         let operations = OperationRecorder()
         let api = APIStub(operations: operations, metadataResets: 0)
