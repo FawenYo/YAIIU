@@ -72,14 +72,13 @@ final class HashCacheRepository {
         adjustmentVersion: String?
     )
 
-    /// One commit for the whole batch: per-row commits cost an fsync each,
-    /// which dominates when reusing server checksums for a large library.
-    /// `verifiedOnServer` records hashes copied from server assets as already
-    /// checked; the caller must hold ServerAssetVerificationGate across the
-    /// cache read that produced them and this write.
-    func saveMultiResourceHashCaches(_ entries: [MultiResourceHashEntry], verifiedOnServer: Bool = false) {
+    /// Records hashes copied from server assets as already checked; the caller
+    /// must hold ServerAssetVerificationGate across the cache read that
+    /// produced them and this write. One commit for the whole batch: per-row
+    /// commits cost an fsync each, which dominates for a large library.
+    func saveServerVerifiedHashes(_ entries: [MultiResourceHashEntry]) {
         guard !entries.isEmpty else { return }
-        let checkedAt = verifiedOnServer ? Date().timeIntervalSince1970 : nil
+        let checkedAt = Date().timeIntervalSince1970
         connection.dbQueue.sync {
             let inTransaction = connection.beginTransaction()
             for entry in entries {

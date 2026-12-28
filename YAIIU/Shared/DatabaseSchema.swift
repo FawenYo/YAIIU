@@ -6,7 +6,14 @@ import SQLite3
 /// that only launches the extension still reaches the current schema.
 /// Migration steps are append-only.
 enum DatabaseSchema {
-    static let version = 18
+    static let version = 19
+
+    /// SQL for the iCloud GUID in `icloud_id`: the text after its last colon,
+    /// as in `ICloudChecksumReuse.cloudGuid(of:)`. idx_server_cache_icloud_guid
+    /// is built on this exact expression; changing it needs a new migration.
+    static let iCloudGuid = "replace(icloud_id, rtrim(icloud_id, replace(icloud_id, ':', '')), '')"
+    static let createICloudGuidIndex =
+        "CREATE INDEX IF NOT EXISTS idx_server_cache_icloud_guid ON server_assets_cache(\(iCloudGuid));"
 
     typealias Log = (LogLevel, String) -> Void
 
@@ -61,6 +68,7 @@ enum DatabaseSchema {
             if currentVersion < 16 { migrateToV16() }
             if currentVersion < 17 { migrateToV17() }
             if currentVersion < 18 { migrateToV18() }
+            if currentVersion < 19 { migrateToV19() }
 
             guard hasSchemaColumnsForCurrentVersion() else {
                 log(.error, "Database migration incomplete; retaining schema version \(currentVersion)")
@@ -241,7 +249,6 @@ enum DatabaseSchema {
             execute("CREATE INDEX IF NOT EXISTS idx_background_upload_queue_enqueued_at ON background_upload_queue(enqueued_at)")
             execute("CREATE INDEX IF NOT EXISTS idx_uploaded_immich_id ON uploaded_assets(immich_id)")
             execute("CREATE INDEX IF NOT EXISTS idx_server_cache_checksum ON server_assets_cache(checksum)")
-            execute("CREATE INDEX IF NOT EXISTS idx_server_cache_icloud_id ON server_assets_cache(icloud_id)")
             execute("CREATE INDEX IF NOT EXISTS idx_hash_on_server ON hash_cache(is_on_server)")
             execute("CREATE INDEX IF NOT EXISTS idx_server_cache_source_checksum ON server_assets_cache(source_checksum)")
         }
@@ -360,6 +367,17 @@ enum DatabaseSchema {
                     SELECT 1 FROM uploaded_assets u
                     WHERE u.asset_id = hash_cache.asset_id AND u.resource_type = 'raw'));
             """)
+        }
+
+        /// Version 19: find server assets by iCloud GUID. Fresh installs never
+        /// got idx_server_cache_icloud_id, whose column did not exist yet when
+        /// it was created, and SQLite preferred the owner index, which matches
+        /// nearly every row, so each lookup walked the whole table.
+        private func migrateToV19() {
+            log(.info, "Migrating database to version 19: indexing server assets by iCloud GUID")
+            execute("DROP INDEX IF EXISTS idx_server_cache_owner_id")
+            execute("DROP INDEX IF EXISTS idx_server_cache_icloud_id")
+            execute(DatabaseSchema.createICloudGuidIndex)
         }
 
         private func hasSchemaColumnsForCurrentVersion() -> Bool {

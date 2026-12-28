@@ -88,9 +88,15 @@ edited asset's background upload also sends its original resource; that resource
   because the asset may have been edited after upload. Earlier uploads are backfilled once through
   the iCloud ID sync (`adjustmentTimeBackfillCompleted`), after the first server sync.
 - Reuse: `HashManager.tryICloudIdMatching` saves a server checksum without hashing when the asset
-  has no cached hash, its iCloud ID and current version equal a server asset owned by the user, the
-  media type matches, exactly one checksum qualifies, and there is no RAW companion
-  (`ICloudChecksumReuse`).
+  has no cached hash, its iCloud asset and current version equal a server asset owned by the user,
+  the media type matches, and exactly one checksum qualifies. A JPEG+RAW pair needs both halves,
+  told apart by the RAW's filename; the primary's name is ignored, because an edit's render has been
+  uploaded under several names (`ICloudChecksumReuse`).
+- iCloud ID prefix: `iCloudId` is `<device-local ID>:<n>:<iCloud GUID>`, so devices sharing a library
+  state the same asset with different prefixes. Lookups use the GUID only. A metadata update keeps
+  the server's ID when its GUID already matches (`publishedICloudId`), so two devices on one Immich
+  account do not keep replacing each other's value. When they uploaded different bytes for one
+  version, the checksum stated under the device's own ID is reused.
 - Limit: uploads made before this tuple existed state `createdAt` without `adjustmentTime`. If such
   an asset was edited before upload and later reverted, it matches the edited server bytes. The
   official app accepts the same case.
