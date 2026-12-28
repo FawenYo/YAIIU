@@ -116,7 +116,7 @@ sudo apt install libimage-exiftool-perl
 ```bash
 docker run -p 8080:8080 \
   -e IMMICH_SERVER_URL=http://your-immich-server:2283 \
-  fawenyo/immich-proxy:latest
+  ghcr.io/fawenyo/immich-proxy:latest
 ```
 
 Or build your own:
