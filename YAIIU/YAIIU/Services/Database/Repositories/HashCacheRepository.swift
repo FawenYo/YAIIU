@@ -1551,10 +1551,14 @@ final class HashCacheRepository {
             guard connection.beginTransaction() else { return false }
             var committed = false
             defer { if !committed { connection.rollbackTransaction() } }
+            // Pending work is read in ID order and deleted in batches as it
+            // completes. Storing it in that order keeps each delete on a few
+            // neighboring pages instead of rewriting pages all over the table.
             let missing = """
                 INSERT OR IGNORE INTO foreground_photo_pending_assets(asset_id)
                 SELECT a.asset_id FROM local_photo_assets a WHERE a.is_hidden = 0
-                  AND NOT EXISTS (SELECT 1 FROM hash_cache h WHERE h.asset_id = a.asset_id);
+                  AND NOT EXISTS (SELECT 1 FROM hash_cache h WHERE h.asset_id = a.asset_id)
+                ORDER BY a.asset_id;
                 """
             guard sqlite3_exec(connection.db, missing, nil, nil, nil) == SQLITE_OK else { return false }
 
@@ -1585,7 +1589,8 @@ final class HashCacheRepository {
                 JOIN local_photo_assets AS a ON a.asset_id = h.asset_id
                 WHERE a.is_hidden = 0
                   AND h.asset_adjustment_version IS NOT NULL
-                  AND h.asset_modification_date IS NOT NULL;
+                  AND h.asset_modification_date IS NOT NULL
+                ORDER BY h.asset_id;
                 """, nil, nil, nil) == SQLITE_OK else { return false }
 
             var token: OpaquePointer?
