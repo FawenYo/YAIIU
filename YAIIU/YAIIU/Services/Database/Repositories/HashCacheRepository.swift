@@ -1390,6 +1390,21 @@ final class HashCacheRepository {
         }
     }
 
+    /// Whether a cached hash was not compared with the current server yet.
+    func hasUncheckedHashes() -> Bool {
+        connection.ensureInitialized()
+        return connection.dbQueue.sync {
+            var statement: OpaquePointer?
+            defer { sqlite3_finalize(statement) }
+            let sql = "SELECT 1 FROM hash_cache WHERE checked_at IS NULL LIMIT 1;"
+            guard sqlite3_prepare_v2(connection.db, sql, -1, &statement, nil) == SQLITE_OK else {
+                logError("Could not look for unchecked hashes: \(connection.lastErrorMessage)", category: .database)
+                return true
+            }
+            return sqlite3_step(statement) != SQLITE_DONE
+        }
+    }
+
     func getMultiResourceHashesNotFullyOnServerAsync(completion: @escaping ([MultiResourceHashRecord]) -> Void) {
         connection.dbQueue.async { [weak self] in
             guard let self = self else {

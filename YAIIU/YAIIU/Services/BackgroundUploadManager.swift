@@ -58,9 +58,23 @@ class BackgroundUploadManager: ObservableObject {
         }
 
         try await validateImmichProxyServer()
-        
+        let startsOver = prepareUploadDestination()
+
         // Enable the extension
         let library = PHPhotoLibrary.shared()
+
+        // iOS keeps the extension enabled across a reinstall, together with the
+        // jobs of the previous install. Those fill the job limit, still upload
+        // with the old login, and iOS did not start the new extension while they
+        // were there. Disabling drops them.
+        if startsOver, library.uploadJobExtensionEnabled {
+            do {
+                try setExtensionEnabled(false)
+                logInfo("Dropped background upload jobs of a previous login", category: .upload)
+            } catch {
+                logWarning("Could not drop background upload jobs of a previous login: \(error.localizedDescription)", category: .upload)
+            }
+        }
 
         // Enabling an already-enabled extension may fail (including PhotoKit error
         // 3202 on older iOS versions). Honor the system state and skip redundant calls.
@@ -75,11 +89,7 @@ class BackgroundUploadManager: ObservableObject {
         }
 
         do {
-            if #available(iOS 27.0, *) {
-                try library.enableUploadJobExtension(with: nil)
-            } else {
-                try library.setUploadJobExtensionEnabled(true)
-            }
+            try setExtensionEnabled(true)
 
             await MainActor.run {
                 self.isEnabled = true
@@ -102,6 +112,35 @@ class BackgroundUploadManager: ObservableObject {
         }
     }
 
+    private func setExtensionEnabled(_ enabled: Bool) throws {
+        let library = PHPhotoLibrary.shared()
+        if #available(iOS 27.0, *) {
+            if enabled {
+                try library.enableUploadJobExtension(with: nil)
+            } else {
+                try library.disableUploadJobExtension()
+            }
+        } else {
+            try library.setUploadJobExtensionEnabled(enabled)
+        }
+    }
+
+    /// Switches the upload state to the current login; true when it was set up
+    /// for another one or not at all. Left to the extension's first run, this
+    /// could clear server flags the app has verified by then, and every photo
+    /// would look like it is missing on the server.
+    private func prepareUploadDestination() -> Bool {
+        guard let identity = sharedSettings.uploadDestinationIdentity else { return false }
+        do {
+            return try database.ensureDestinationIdentity(
+                identity, initialServerMatch: sharedSettings.initialServerMatch
+            )
+        } catch {
+            logWarning("Could not prepare the upload destination; the extension retries it: \(error.localizedDescription)", category: .upload)
+            return false
+        }
+    }
+
     func disableBackgroundUpload() async throws {
         logInfo("Disabling background upload extension...", category: .upload)
         
@@ -120,11 +159,7 @@ class BackgroundUploadManager: ObservableObject {
         }
 
         do {
-            if #available(iOS 27.0, *) {
-                try library.disableUploadJobExtension()
-            } else {
-                try library.setUploadJobExtensionEnabled(false)
-            }
+            try setExtensionEnabled(false)
             clearUnfinishedJobs()
             await MainActor.run {
                 self.isEnabled = false

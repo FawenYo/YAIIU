@@ -443,6 +443,7 @@ class HashManager: ObservableObject {
     @Published var pendingICloudIdUpdates: [PendingMetadataUpdate] = []
     
     private var processingQueue: [String] = []
+    private var runStartedAt = Date.distantPast
     private var isHashingActive = false
     private var isCheckingActive = false
     private var isStopping = false
@@ -666,6 +667,7 @@ class HashManager: ObservableObject {
             }
         }) else { return }
         shouldStop = false
+        runStartedAt = Date()
         isSyncStatusCacheReady = false
         isProcessing = true
         iCloudIdMatchCount = 0
@@ -766,6 +768,9 @@ class HashManager: ObservableObject {
                 }
             }
             let remaining = identifiers.filter { !matched.contains($0) }
+            // After a new login on a kept database, the cached hashes are
+            // compared only by the server check that follows hashing.
+            let comparedEveryHash = !DatabaseManager.shared.hasUncheckedHashes()
 
             await MainActor.run { [weak self] in
                 guard let self else { return }
@@ -773,6 +778,8 @@ class HashManager: ObservableObject {
                     self.finishProcessing(runID: runID)
                     return
                 }
+                // Hashing the rest can take days in a large library.
+                if comparedEveryHash { self.allowBackgroundUploads() }
                 self.iCloudIdMatchCount = matched.count
                 logInfo(
                     "iCloud ID matching finished: reused=\(matched.count), remaining=\(remaining.count), "
@@ -785,6 +792,10 @@ class HashManager: ObservableObject {
                 completion(remaining)
             }
         }
+    }
+
+    private func allowBackgroundUploads() {
+        SharedSettings.shared.initialServerMatch.complete(startedAt: runStartedAt)
     }
 
     private struct ReusedChecksum {
@@ -1191,6 +1202,7 @@ class HashManager: ObservableObject {
             }
             guard self.isCurrentRun(runID), !Task.isCancelled, !self.shouldStop else { return }
             guard !records.isEmpty else {
+                self.allowBackgroundUploads()
                 await MainActor.run { self.finishProcessing(runID: runID) }
                 return
             }
@@ -1223,6 +1235,7 @@ class HashManager: ObservableObject {
         let validRecords = records.filter { accessible.contains($0.assetId) }
         guard isCurrentRun(runID), !shouldStop, !Task.isCancelled else { return }
         guard !validRecords.isEmpty else {
+            allowBackgroundUploads()
             await MainActor.run { self.finishProcessing(runID: runID) }
             return
         }
@@ -1321,6 +1334,7 @@ class HashManager: ObservableObject {
             guard didPublish else { return }
             published = true
         }
+        allowBackgroundUploads()
         logInfo(
             "Cloud verification completed: checked=\(validRecords.count), metadataQueued=\(queuedCount), "
                 + "elapsed=\(String(format: "%.1f", Date().timeIntervalSince(startedAt)))s",

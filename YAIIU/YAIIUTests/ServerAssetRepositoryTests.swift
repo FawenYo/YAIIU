@@ -607,6 +607,48 @@ final class ServerAssetRepositoryTests: XCTestCase {
         XCTAssertEqual(byReceipt?.needsAdjustmentTimePublish, false)
     }
 
+    func testOnlyANewDestinationClearsServerFlagsAndNeedsANewMatch() throws {
+        let suite = "ServerAssetRepositoryTests.\(UUID().uuidString)"
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let match = InitialServerMatch(preferences: preferences)
+        let background = BackgroundUploadDatabase(testingDatabasePath: databaseURL.path)
+        hashRepository.saveServerVerifiedHashes([("matched", "sha", nil, nil, "adj:none")])
+        XCTAssertFalse(hashRepository.hasUncheckedHashes())
+
+        // Enabling background upload for the first time keeps what the app verified.
+        XCTAssertTrue(try background.ensureDestinationIdentity("login-1", initialServerMatch: match))
+        XCTAssertFalse(try background.ensureDestinationIdentity("login-1", initialServerMatch: match))
+        XCTAssertTrue(background.isMatchedOnServer(assetId: "matched"))
+        XCTAssertFalse(match.blocksNewUploads())
+
+        XCTAssertTrue(try background.ensureDestinationIdentity("login-2", initialServerMatch: match))
+        XCTAssertFalse(background.isMatchedOnServer(assetId: "matched"))
+        XCTAssertTrue(hashRepository.hasUncheckedHashes())
+        XCTAssertTrue(match.blocksNewUploads())
+    }
+
+    /// Decides which queued jobs are cancelled, so a wrong answer loses a backup.
+    func testMatchedOnServerNeedsEveryPartAndNoUploadFromThisDevice() {
+        let background = BackgroundUploadDatabase(testingDatabasePath: databaseURL.path)
+        execute("""
+            INSERT INTO hash_cache
+              (asset_id, sha1_hash, calculated_at, checked_at, is_on_server, raw_hash, has_raw, raw_on_server)
+            VALUES ('single', 'a', 0, 1, 1, NULL, 0, 0),
+                   ('pair', 'b', 0, 1, 1, 'b-raw', 1, 1),
+                   ('raw-missing', 'c', 0, 1, 1, 'c-raw', 1, 0),
+                   ('unchecked', 'd', 0, NULL, 0, NULL, 0, 0),
+                   ('jpeg-uploaded-here', 'e', 0, 1, 1, NULL, 0, 0);
+            INSERT INTO uploaded_assets (asset_id, resource_type, filename, immich_id, uploaded_at)
+            VALUES ('jpeg-uploaded-here', 'jpeg', 'e.jpg', 'remote', 1);
+            """)
+        XCTAssertEqual(
+            ["single", "pair", "raw-missing", "unchecked", "jpeg-uploaded-here", "never-hashed"]
+                .filter(background.isMatchedOnServer(assetId:)),
+            ["single", "pair"]
+        )
+    }
+
     func testMetadataRetryInvalidatesOnlyRequestedLocalHashes() async {
         execute("""
             INSERT INTO hash_cache (asset_id, sha1_hash, calculated_at, checked_at)

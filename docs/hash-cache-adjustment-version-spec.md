@@ -97,6 +97,10 @@ edited asset's background upload also sends its original resource; that resource
   the server's ID when its GUID already matches (`publishedICloudId`), so two devices on one Immich
   account do not keep replacing each other's value. When they uploaded different bytes for one
   version, the checksum stated under the device's own ID is reused.
+- Background uploads: after a login, the extension creates no jobs until the app has finished this
+  match once (`InitialServerMatch`), because it cannot tell which photos the server already has. It
+  waits at most 24 hours, since the match needs the app in the foreground. Queued jobs are cancelled
+  when the app finds the whole asset on the server and this device uploaded no part of it.
 - Limit: uploads made before this tuple existed state `createdAt` without `adjustmentTime`. If such
   an asset was edited before upload and later reverted, it matches the edited server bytes. The
   official app accepts the same case.

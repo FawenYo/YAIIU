@@ -112,6 +112,10 @@ final class DatabaseManager {
         hashRepo.saveServerVerifiedHashes(entries)
     }
 
+    func hasUncheckedHashes() -> Bool {
+        hashRepo.hasUncheckedHashes()
+    }
+
     @discardableResult
     func batchSaveHashCache(items: [(localIdentifier: String, sha1Hash: String, fileSize: Int64, syncStatus: String, adjustmentVersion: String?)]) -> Bool {
         hashRepo.batchSaveHashCache(items: items)

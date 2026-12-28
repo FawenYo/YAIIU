@@ -612,6 +612,24 @@ final class BackgroundUploadDatabase {
         }
     }
     
+    /// Whether the app matched the whole asset on the server although this
+    /// device uploaded no part of it. With a receipt, another part's job may
+    /// still be needed: a Live Photo's video, or the RAW of an uploaded JPEG.
+    func isMatchedOnServer(assetId: String) -> Bool {
+        queue.sync {
+            let sql = """
+                SELECT 1 FROM hash_cache AS h
+                WHERE h.asset_id = ? AND h.is_on_server = 1 AND (h.has_raw = 0 OR h.raw_on_server = 1)
+                  AND NOT EXISTS (SELECT 1 FROM uploaded_assets AS u WHERE u.asset_id = h.asset_id)
+            """
+            var stmt: OpaquePointer?
+            defer { sqlite3_finalize(stmt) }
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return false }
+            sqlite3_bind_text(stmt, 1, assetId, -1, SQLITE_TRANSIENT)
+            return sqlite3_step(stmt) == SQLITE_ROW
+        }
+    }
+
     func isAnyResourceUploaded(assetId: String) -> Bool {
         queue.sync {
             let sql = "SELECT 1 FROM uploaded_assets WHERE asset_id = ? LIMIT 1"
@@ -670,8 +688,7 @@ final class BackgroundUploadDatabase {
     /// Changing account/server invalidates destination-specific completion state and
     /// forces a new bootstrap, while first-time initialization preserves existing
     /// upload/hash cache data from pre-delta builds.
-    @discardableResult
-    func ensureDestinationIdentity(_ identity: String) throws -> Bool {
+    func ensureDestinationIdentity(_ identity: String, initialServerMatch: InitialServerMatch) throws -> Bool {
         try queue.sync {
             guard let db else { throw sqliteError("Destination state database unavailable") }
 
@@ -725,6 +742,7 @@ final class BackgroundUploadDatabase {
 
             let destinationChanged = hadStateRow && existingIdentity != nil
             if destinationChanged {
+                initialServerMatch.require()
                 // These flags describe the previous server/account. Preserve hashes,
                 // but require the new destination to reconfirm server presence.
                 let destinationSpecificSql = [

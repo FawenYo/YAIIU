@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 
@@ -9,6 +10,7 @@ class SharedSettings {
     
     private let appGroupIdentifier = "group.com.fawenyo.yaiiu"
     private let userDefaults: UserDefaults?
+    let initialServerMatch: InitialServerMatch
     
     // MARK: - Keys
     private let serverURLKey = "immich_server_url"
@@ -32,6 +34,7 @@ class SharedSettings {
     
     private init() {
         userDefaults = UserDefaults(suiteName: appGroupIdentifier)
+        initialServerMatch = InitialServerMatch(preferences: userDefaults)
         if userDefaults == nil {
             print("[SharedSettings] Warning: Failed to initialize UserDefaults with app group: \(appGroupIdentifier)")
         }
@@ -92,7 +95,20 @@ class SharedSettings {
     }
     
     // MARK: - Background Upload Settings
-    
+
+    var backgroundUploadURL: URL? {
+        guard !serverURL.isEmpty else { return nil }
+        return URL(string: "\(serverURL)/api/assets/background")
+    }
+
+    /// Identifies the server and login that uploads go to. nil while logged out.
+    var uploadDestinationIdentity: String? {
+        let apiKey = apiKey
+        guard let url = backgroundUploadURL, !apiKey.isEmpty else { return nil }
+        let digest = SHA256.hash(data: Data("\(url.absoluteString)\u{0}\(apiKey)".utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
     var backgroundUploadEnabled: Bool {
         get {
             return userDefaults?.bool(forKey: backgroundUploadEnabledKey) ?? false

@@ -82,6 +82,43 @@ enum UploadFilenameHeader {
     }
 }
 
+/// Holds back new background uploads after a login until the app has compared
+/// the library with the server. Before that, the extension cannot tell which
+/// photos the server already has and uploads them again.
+final class InitialServerMatch {
+    /// The comparison needs the app in the foreground, which may not happen
+    /// again, so after this long backing up matters more than repeated uploads.
+    static let waitLimit: TimeInterval = 24 * 60 * 60
+
+    private let preferences: UserDefaults?
+    private let requiredSinceKey = "yaiiu_server_match_required_since"
+
+    init(preferences: UserDefaults?) {
+        self.preferences = preferences
+    }
+
+    private var requiredSince: Date? {
+        preferences?.object(forKey: requiredSinceKey) as? Date
+    }
+
+    func require(at date: Date = Date()) {
+        preferences?.set(date, forKey: requiredSinceKey)
+    }
+
+    /// `startedAt` is when the finished comparison began; server state cleared
+    /// after that needs another one.
+    func complete(startedAt: Date) {
+        guard let requiredSince, requiredSince <= startedAt else { return }
+        preferences?.removeObject(forKey: requiredSinceKey)
+    }
+
+    func blocksNewUploads(at date: Date = Date()) -> Bool {
+        guard let requiredSince else { return false }
+        // A clock set back must not extend the wait.
+        return (0..<Self.waitLimit).contains(date.timeIntervalSince(requiredSince))
+    }
+}
+
 /// Limits public-API state recovery across extension process lifetimes.
 final class BackgroundUploadCreationRecovery {
     private let preferences: UserDefaults?

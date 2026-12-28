@@ -1,5 +1,4 @@
 import CoreLocation
-import CryptoKit
 import ExtensionFoundation
 import MapKit
 import Network
@@ -102,11 +101,13 @@ final class BackgroundUploadExtensionCore {
             return .completed
         }
 
-        guard let destinationIdentity = currentDestinationIdentity() else {
+        guard let destinationIdentity = settings.uploadDestinationIdentity else {
             logWarning("Skipping run: upload destination is unavailable")
             return .completed
         }
-        if try database.ensureDestinationIdentity(destinationIdentity) {
+        if try database.ensureDestinationIdentity(
+            destinationIdentity, initialServerMatch: settings.initialServerMatch
+        ) {
             log("Upload destination identity changed or was initialized; restarting PhotoKit bootstrap discovery")
         }
 
@@ -183,6 +184,8 @@ final class BackgroundUploadExtensionCore {
                     resourceType: identity.resourceType
                 ) {
                     reason = "already uploaded through another path"
+                } else if database.isMatchedOnServer(assetId: identity.assetLocalIdentifier) {
+                    reason = "already on the server"
                 } else if let createdAt = key.flatMap({ trackedAges[$0] }), createdAt < staleCutoff {
                     reason = "stuck in flight since \(createdAt)"
                 } else if let key, !trackedAges.keys.contains(key) {
@@ -454,6 +457,11 @@ final class BackgroundUploadExtensionCore {
     private func createNewUploadJobs(
         interface: BackgroundUploadNetworkInterface
     ) throws -> NewUploadJobsResult {
+        guard !settings.initialServerMatch.blocksNewUploads() else {
+            logDebug("Deferring new background upload jobs until the app has compared the library with the server")
+            return .remaining
+        }
+
         switch interface {
         case .unknown:
             logDebug("Deferring new background upload jobs because network path is unknown")
@@ -1276,20 +1284,8 @@ final class BackgroundUploadExtensionCore {
 
     // MARK: - Server Communication
 
-    private func currentUploadURL() -> URL? {
-        guard !settings.serverURL.isEmpty else { return nil }
-        return URL(string: "\(settings.serverURL)/api/assets/background")
-    }
-
-    private func currentDestinationIdentity() -> String? {
-        guard let url = currentUploadURL(), !settings.apiKey.isEmpty else { return nil }
-        let material = "\(url.absoluteString)\u{0}\(settings.apiKey)"
-        let digest = SHA256.hash(data: Data(material.utf8))
-        return digest.map { String(format: "%02x", $0) }.joined()
-    }
-
     private func jobTargetsCurrentDestination(_ job: PHAssetResourceUploadJob) -> Bool {
-        guard let currentURL = currentUploadURL(),
+        guard let currentURL = settings.backgroundUploadURL,
               let jobURL = job.destination.url,
               jobURL == currentURL else { return false }
         return job.destination.value(forHTTPHeaderField: "Authorization")
@@ -1297,7 +1293,7 @@ final class BackgroundUploadExtensionCore {
     }
 
     private func buildRetryDestination(for job: PHAssetResourceUploadJob) -> URLRequest? {
-        guard let url = currentUploadURL(), !settings.apiKey.isEmpty else { return nil }
+        guard let url = settings.backgroundUploadURL, !settings.apiKey.isEmpty else { return nil }
         var request = job.destination
         request.url = url
         request.httpMethod = "POST"
@@ -1314,7 +1310,7 @@ final class BackgroundUploadExtensionCore {
         timezone: TimeZone,
         purpose: BackgroundUploadPolicy.RequestPurpose = .retry
     ) -> URLRequest? {
-        guard let url = currentUploadURL(), !settings.apiKey.isEmpty else {
+        guard let url = settings.backgroundUploadURL, !settings.apiKey.isEmpty else {
             return nil
         }
 
