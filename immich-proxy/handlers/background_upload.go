@@ -11,10 +11,13 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
+	"net/url"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 )
 
 // GetClientIP extracts the real client IP from the request.
@@ -173,29 +176,19 @@ func BackgroundUploadHandler(immichServerURL string) http.HandlerFunc {
 			http.Error(w, message, status)
 		}
 
-		// Last-resort safety net: if headers are missing or wrong, use magic byte
-		// detection to prevent video payloads from reaching Immich as image/jpeg.
-		// Runs before metadata normalization so a defaulted "upload.jpg" filename
-		// never sends a video payload through the image path.
-		if metadata.Filename == "upload.jpg" || metadata.ContentType == "application/octet-stream" {
+		// Immich tells photos from videos by the file extension and rejects a name
+		// without one. Older app versions send names that iOS cut off at the first
+		// non-ASCII character, extension included. The file content decides over the
+		// headers, so a video never reaches Immich as an image.
+		if !fileExtension.MatchString(metadata.Filename) || metadata.ContentType == "application/octet-stream" {
 			sniffed := bufio.NewReaderSize(file, sniffLength)
 			file = sniffed
 			start, _ := sniffed.Peek(sniffLength) // A shorter file returns all it has.
-			detected := http.DetectContentType(start)
-			if strings.HasPrefix(detected, "video/") {
-				if metadata.Filename == "upload.jpg" {
-					switch detected {
-					case "video/mp4":
-						metadata.Filename = "upload.mp4"
-					default:
-						// .mov is a reasonable default for Apple ecosystem videos
-						metadata.Filename = "upload.mov"
-					}
-				}
+			if detected := detectVideo(start); detected != "" {
 				metadata.ContentType = detected
-				log.Printf("[%s] Magic byte detection overrode metadata: filename=%s contentType=%s",
-					clientIP, metadata.Filename, metadata.ContentType)
 			}
+			metadata.Filename = withExtension(metadata.Filename, metadata.ContentType)
+			log.Printf("[%s] Incomplete metadata, uploading as %s (%s)", clientIP, metadata.Filename, metadata.ContentType)
 		}
 
 		image, err := storeWithTimezoneOffset(file, metadata.Filename, metadata.TimezoneOffset, clientIP)
@@ -290,6 +283,80 @@ func BackgroundUploadHandler(immichServerURL string) http.HandlerFunc {
 	}
 }
 
+// fileExtension requires a letter, because a name that iOS cut off can end in
+// digits: "Screenshot 2026-12-28 at 10.00.00".
+var fileExtension = regexp.MustCompile(`\.[0-9]?[A-Za-z][A-Za-z0-9]{1,4}$`)
+
+// extensions holds the types the app sends, each with an extension Immich accepts.
+var extensions = map[string]string{
+	"image/avif":            ".avif",
+	"image/dng":             ".dng",
+	"image/gif":             ".gif",
+	"image/heic":            ".heic",
+	"image/heif":            ".heif",
+	"image/jpeg":            ".jpg",
+	"image/jxl":             ".jxl",
+	"image/png":             ".png",
+	"image/tiff":            ".tiff",
+	"image/webp":            ".webp",
+	"image/x-adobe-dng":     ".dng",
+	"image/x-canon-cr2":     ".cr2",
+	"image/x-canon-cr3":     ".cr3",
+	"image/x-fuji-raf":      ".raf",
+	"image/x-nikon-nef":     ".nef",
+	"image/x-nikon-nrw":     ".nrw",
+	"image/x-olympus-orf":   ".orf",
+	"image/x-panasonic-rw2": ".rw2",
+	"image/x-sony-arw":      ".arw",
+	"video/3gpp":            ".3gp",
+	"video/avi":             ".avi",
+	"video/mp4":             ".mp4",
+	"video/quicktime":       ".mov",
+	"video/webm":            ".webm",
+	"video/x-m4v":           ".m4v",
+}
+
+func withExtension(filename, contentType string) string {
+	if fileExtension.MatchString(filename) {
+		return filename
+	}
+	if extension, ok := extensions[contentType]; ok {
+		return filename + extension
+	}
+	return filename + ".jpg"
+}
+
+// detectVideo returns the type of a video from its first bytes, or "" for other files.
+func detectVideo(start []byte) string {
+	// http.DetectContentType does not know QuickTime, the format iPhones record in.
+	if len(start) >= 12 && string(start[4:12]) == "ftypqt  " {
+		return "video/quicktime"
+	}
+	if detected := http.DetectContentType(start); strings.HasPrefix(detected, "video/") {
+		return detected
+	}
+	return ""
+}
+
+// filenameFromHeader decodes names the app sends percent-encoded. Decoding can
+// yield control characters, which a header value cannot otherwise contain.
+func filenameFromHeader(r *http.Request) string {
+	filename := r.Header.Get("X-Filename")
+	if r.Header.Get("X-Filename-Encoding") != "percent" {
+		return filename
+	}
+	decoded, err := url.PathUnescape(filename)
+	if err != nil {
+		return filename
+	}
+	return strings.Map(func(char rune) rune {
+		if unicode.IsControl(char) {
+			return -1
+		}
+		return char
+	}, decoded)
+}
+
 // extractMetadata extracts upload metadata from request headers
 func extractMetadata(r *http.Request) BackgroundUploadRequest {
 	// Try to get metadata from custom headers first
@@ -299,7 +366,7 @@ func extractMetadata(r *http.Request) BackgroundUploadRequest {
 		FileCreatedAt:  r.Header.Get("X-File-Created-At"),
 		FileModifiedAt: r.Header.Get("X-File-Modified-At"),
 		IsFavorite:     r.Header.Get("X-Is-Favorite"),
-		Filename:       r.Header.Get("X-Filename"),
+		Filename:       filenameFromHeader(r),
 		ContentType:    r.Header.Get("X-Content-Type"),
 		ICloudId:       r.Header.Get("X-iCloud-Id"),
 		Latitude:       r.Header.Get("X-Latitude"),
@@ -352,7 +419,7 @@ func extractMetadata(r *http.Request) BackgroundUploadRequest {
 		metadata.IsFavorite = "false"
 	}
 	if metadata.Filename == "" {
-		metadata.Filename = "upload.jpg"
+		metadata.Filename = "upload"
 	}
 	if metadata.ContentType == "" {
 		metadata.ContentType = guessContentType(metadata.Filename)
@@ -423,7 +490,7 @@ func multipartEnvelope(metadata BackgroundUploadRequest) (head, tail []byte, con
 
 	// Add the file with proper Content-Type
 	h := make(textproto.MIMEHeader)
-	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="assetData"; filename="%s"`, metadata.Filename))
+	h.Set("Content-Disposition", multipart.FileContentDisposition("assetData", metadata.Filename))
 	h.Set("Content-Type", metadata.ContentType)
 
 	if _, err := writer.CreatePart(h); err != nil {

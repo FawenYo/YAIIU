@@ -53,6 +53,9 @@ Files are streamed to Immich as they arrive, so memory use does not depend on
 their size. Only JPEG and PNG files with an `X-Timezone-Offset` header are written
 to a temporary file first, because ExifTool needs the complete image.
 
+Immich identifies a file by its extension. If the filename has none, the proxy
+adds one based on the file content or `X-Content-Type`.
+
 On iOS 27, PhotoKit first sends an `OPTIONS` capability request. The proxy
 returns `501 Not Implemented` so PhotoKit uses its standard non-resumable upload
 path; an interrupted upload starts over from the beginning.
@@ -68,6 +71,7 @@ path; an interrupted upload starts over from the beginning.
 | `X-File-Modified-At` | No       | ISO8601 timestamp of file modification             |
 | `X-Is-Favorite`      | No       | Whether the asset is a favorite (default: `false`) |
 | `X-Filename`         | No       | Original filename of the asset                     |
+| `X-Filename-Encoding` | No      | `percent` when `X-Filename` is percent-encoded UTF-8. iOS cuts a header value off at its first non-ASCII character, so such names must be encoded |
 | `X-Content-Type`     | No       | MIME type of the asset                             |
 | `X-Timezone-Offset`  | No       | EXIF offset (`+08:00`) added only when an image lacks `OffsetTimeOriginal` |
 

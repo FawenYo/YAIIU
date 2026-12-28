@@ -63,6 +63,25 @@ public enum BackgroundUploadPolicy {
 
 }
 
+/// iOS cuts a header value off at its first non-ASCII character, so filenames
+/// travel percent-encoded and immich-proxy decodes them.
+enum UploadFilenameHeader {
+    static let encodingField = "X-Filename-Encoding"
+    static let encoding = "percent"
+
+    // Plain ASCII names stay readable for proxies that do not decode yet.
+    private static let unescapedCharacters = CharacterSet(charactersIn: " "..."~")
+        .subtracting(CharacterSet(charactersIn: "%"))
+
+    static func encode(_ filename: String) -> String {
+        filename.addingPercentEncoding(withAllowedCharacters: unescapedCharacters) ?? filename
+    }
+
+    static func decode(_ value: String) -> String {
+        value.removingPercentEncoding ?? value
+    }
+}
+
 /// Limits public-API state recovery across extension process lifetimes.
 final class BackgroundUploadCreationRecovery {
     private let preferences: UserDefaults?
