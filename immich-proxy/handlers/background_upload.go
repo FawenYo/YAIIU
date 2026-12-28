@@ -1,9 +1,8 @@
 package handlers
 
 import (
+	"bufio"
 	"bytes"
-	"crypto/sha1"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +12,7 @@ import (
 	"net/textproto"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -96,11 +96,47 @@ type BackgroundUploadResponse struct {
 
 const immichAssetIDHeader = "X-YAIIU-Immich-Asset-Id"
 
+// http.DetectContentType looks at no more than this many bytes.
+const sniffLength = 512
+
+// Starts once the whole file is sent, so it does not limit the upload itself.
+const immichResponseTimeout = 5 * time.Minute
+
+// clientBody remembers a failed read from the phone, which http.Client reports
+// the same way as a failure on the Immich side. Later reads fail as well: net/http
+// reports a lost connection once and then a normal end of file, which would make
+// a partial file look complete.
+type clientBody struct {
+	io.Reader
+	failed atomic.Bool
+}
+
+func (b *clientBody) Read(p []byte) (int, error) {
+	if b.failed.Load() {
+		return 0, io.ErrUnexpectedEOF
+	}
+	n, err := b.Reader.Read(p)
+	if err != nil && err != io.EOF {
+		b.failed.Store(true)
+	}
+	return n, err
+}
+
+func newUploadClient() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = immichResponseTimeout
+	// A streamed file cannot be sent again, so never start one on an idle
+	// connection that Immich may be closing.
+	transport.DisableKeepAlives = true
+	return &http.Client{Transport: transport}
+}
+
 // BackgroundUploadHandler handles the background upload endpoint
-// This endpoint receives raw photo/video data and converts it to
-// the multipart/form-data format expected by Immich
+// This endpoint receives raw photo/video data and streams it to Immich
+// in the multipart/form-data format it expects
 func BackgroundUploadHandler(immichServerURL string) http.HandlerFunc {
 	pairs := newLivePhotoPairs(livePhotoPairTTL)
+	client := newUploadClient()
 	return func(w http.ResponseWriter, r *http.Request) {
 		clientIP := GetClientIP(r)
 
@@ -122,24 +158,20 @@ func BackgroundUploadHandler(immichServerURL string) http.HandlerFunc {
 		metadata := extractMetadata(r)
 		log.Printf("[%s] Metadata: %+v", clientIP, metadata)
 
-		// Read the raw photo data from request body
-		photoData, err := io.ReadAll(r.Body)
-		if err != nil {
-			log.Printf("[%s] Failed to read request body: %v", clientIP, err)
-			http.Error(w, "Failed to read request body", http.StatusBadRequest)
-			return
-		}
-		defer r.Body.Close()
-
-		log.Printf("[%s] Received %d bytes of photo data", clientIP, len(photoData))
+		// Files can be larger than the available memory, so they are never
+		// held in it as a whole.
+		body := &clientBody{Reader: r.Body}
+		file, size := io.Reader(body), r.ContentLength
 
 		// Last-resort safety net: if headers are missing or wrong, use magic byte
 		// detection to prevent video payloads from reaching Immich as image/jpeg.
 		// Runs before metadata normalization so a defaulted "upload.jpg" filename
 		// never sends a video payload through the image path.
-		if len(photoData) > 0 &&
-			(metadata.Filename == "upload.jpg" || metadata.ContentType == "application/octet-stream") {
-			detected := http.DetectContentType(photoData)
+		if metadata.Filename == "upload.jpg" || metadata.ContentType == "application/octet-stream" {
+			sniffed := bufio.NewReaderSize(file, sniffLength)
+			file = sniffed
+			start, _ := sniffed.Peek(sniffLength) // A shorter file returns all it has.
+			detected := http.DetectContentType(start)
 			if strings.HasPrefix(detected, "video/") {
 				if metadata.Filename == "upload.jpg" {
 					switch detected {
@@ -156,21 +188,16 @@ func BackgroundUploadHandler(immichServerURL string) http.HandlerFunc {
 			}
 		}
 
-		// Timezone normalization is best-effort: any failure (including a missing
-		// ExifTool install) forwards the original payload instead of failing the upload.
-		normalizedData, changed, err := addTimezoneOffsetIfMissing(
-			photoData,
-			metadata.Filename,
-			metadata.TimezoneOffset,
-		)
+		image, err := storeWithTimezoneOffset(file, metadata.Filename, metadata.TimezoneOffset, clientIP)
 		if err != nil {
-			log.Printf("[%s] Skipping image timezone normalization: %v", clientIP, err)
+			log.Printf("[%s] Failed to store image: %v", clientIP, err)
+			http.Error(w, "Failed to store image", http.StatusInternalServerError)
+			return
 		}
-		if changed {
-			checksum := sha1.Sum(photoData)
-			metadata.SourceChecksum = hex.EncodeToString(checksum[:])
-			photoData = normalizedData
-			log.Printf("[%s] Added EXIF OffsetTimeOriginal=%s", clientIP, metadata.TimezoneOffset)
+		if image != nil {
+			defer image.remove()
+			file, size = image.File, image.size
+			metadata.SourceChecksum = image.sourceChecksum
 		}
 
 		pair := livePhotoPairFromRequest(r)
@@ -178,8 +205,7 @@ func BackgroundUploadHandler(immichServerURL string) http.HandlerFunc {
 			metadata.LivePhotoVideoID = pairs.videoID(pair.key)
 		}
 
-		// Create multipart form data for Immich
-		body, contentType, err := createMultipartRequest(metadata, photoData)
+		head, tail, contentType, err := multipartEnvelope(metadata)
 		if err != nil {
 			log.Printf("[%s] Failed to create multipart request: %v", clientIP, err)
 			http.Error(w, "Failed to create multipart request", http.StatusInternalServerError)
@@ -188,11 +214,15 @@ func BackgroundUploadHandler(immichServerURL string) http.HandlerFunc {
 
 		// Forward to Immich server
 		immichURL := fmt.Sprintf("%s/api/assets", immichServerURL)
-		req, err := http.NewRequest(http.MethodPost, immichURL, body)
+		req, err := http.NewRequest(http.MethodPost, immichURL,
+			io.MultiReader(bytes.NewReader(head), file, bytes.NewReader(tail)))
 		if err != nil {
 			log.Printf("[%s] Failed to create request: %v", clientIP, err)
 			http.Error(w, "Failed to create request", http.StatusInternalServerError)
 			return
+		}
+		if size >= 0 {
+			req.ContentLength = int64(len(head)) + size + int64(len(tail))
 		}
 
 		// Set headers
@@ -204,12 +234,14 @@ func BackgroundUploadHandler(immichServerURL string) http.HandlerFunc {
 			req.Header.Set("Authorization", auth)
 		}
 
-		// Send request to Immich
-		client := &http.Client{
-			Timeout: 5 * time.Minute, // Large files may take time
-		}
+		log.Printf("[%s] Streaming %s to Immich (%d bytes)", clientIP, metadata.Filename, size)
 		resp, err := client.Do(req)
 		if err != nil {
+			if body.failed.Load() {
+				log.Printf("[%s] Failed to read request body: %v", clientIP, err)
+				http.Error(w, "Failed to read request body", http.StatusBadRequest)
+				return
+			}
 			log.Printf("[%s] Failed to forward request to Immich: %v", clientIP, err)
 			http.Error(w, "Failed to forward request to Immich", http.StatusBadGateway)
 			return
@@ -335,10 +367,11 @@ func extractMetadata(r *http.Request) BackgroundUploadRequest {
 	return metadata
 }
 
-// createMultipartRequest creates the multipart/form-data request body for Immich
-func createMultipartRequest(metadata BackgroundUploadRequest, photoData []byte) (*bytes.Buffer, string, error) {
-	body := &bytes.Buffer{}
-	writer := multipart.NewWriter(body)
+// multipartEnvelope returns the bytes that go before and after the file in the
+// multipart/form-data body for Immich, so that the file itself can be streamed.
+func multipartEnvelope(metadata BackgroundUploadRequest) (head, tail []byte, contentType string, err error) {
+	envelope := &bytes.Buffer{}
+	writer := multipart.NewWriter(envelope)
 
 	// Add form fields
 	fields := map[string]string{
@@ -354,7 +387,7 @@ func createMultipartRequest(metadata BackgroundUploadRequest, photoData []byte) 
 
 	for key, value := range fields {
 		if err := writer.WriteField(key, value); err != nil {
-			return nil, "", fmt.Errorf("failed to write field %s: %w", key, err)
+			return nil, nil, "", fmt.Errorf("failed to write field %s: %w", key, err)
 		}
 	}
 
@@ -373,10 +406,10 @@ func createMultipartRequest(metadata BackgroundUploadRequest, photoData []byte) 
 		}
 		metadataJSON, err := json.Marshal([]RemoteAssetMetadataItem{metadataItem})
 		if err != nil {
-			return nil, "", fmt.Errorf("failed to marshal metadata: %w", err)
+			return nil, nil, "", fmt.Errorf("failed to marshal metadata: %w", err)
 		}
 		if err := writer.WriteField("metadata", string(metadataJSON)); err != nil {
-			return nil, "", fmt.Errorf("failed to write metadata field: %w", err)
+			return nil, nil, "", fmt.Errorf("failed to write metadata field: %w", err)
 		}
 	}
 
@@ -385,20 +418,17 @@ func createMultipartRequest(metadata BackgroundUploadRequest, photoData []byte) 
 	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="assetData"; filename="%s"`, metadata.Filename))
 	h.Set("Content-Type", metadata.ContentType)
 
-	part, err := writer.CreatePart(h)
-	if err != nil {
-		return nil, "", fmt.Errorf("failed to create form file: %w", err)
+	if _, err := writer.CreatePart(h); err != nil {
+		return nil, nil, "", fmt.Errorf("failed to create form file: %w", err)
 	}
-
-	if _, err := part.Write(photoData); err != nil {
-		return nil, "", fmt.Errorf("failed to write photo data: %w", err)
-	}
+	headLength := envelope.Len()
 
 	if err := writer.Close(); err != nil {
-		return nil, "", fmt.Errorf("failed to close multipart writer: %w", err)
+		return nil, nil, "", fmt.Errorf("failed to close multipart writer: %w", err)
 	}
 
-	return body, writer.FormDataContentType(), nil
+	content := envelope.Bytes()
+	return content[:headLength], content[headLength:], writer.FormDataContentType(), nil
 }
 
 // guessContentType guesses the content type based on file extension
