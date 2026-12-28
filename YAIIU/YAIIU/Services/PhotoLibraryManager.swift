@@ -1474,8 +1474,12 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
         return output
     }
 
-    /// One-time upgrade: only stream PhotoKit IDs + hidden flags in 300-item
-    /// windows. Never enumerate full PHAssetSnapshot contents or advance the
+    /// Identifiers arrive in random order, so every commit rewrites pages all
+    /// over the index. Few large commits keep that small in a big library.
+    private static let inventoryBatchSize = 5_000
+
+    /// One-time upgrade: only stream PhotoKit IDs + hidden flags in batches.
+    /// Never enumerate full PHAssetSnapshot contents or advance the
     /// existing foreground change token here.
     private func bootstrapLocalPhotoInventory() -> Bool {
         let options = PHFetchOptions.includingAllBurstAssets()
@@ -1487,14 +1491,14 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
         defer { publishForegroundBaselineProgress(nil) }
         var processed = 0
         var batch: [(identifier: String, isHidden: Bool, isBurstFrame: Bool)] = []
-        batch.reserveCapacity(300)
+        batch.reserveCapacity(min(Self.inventoryBatchSize, assets.count))
         var succeeded = true
         let completed = PhotoLibraryEnumeration.forEach(
             in: assets, shouldStop: { !succeeded }
         ) { asset, _ in
             batch.append((asset.localIdentifier, asset.isHidden, asset.isNonRepresentativeBurstFrame))
             processed += 1
-            if batch.count == 300 {
+            if batch.count == Self.inventoryBatchSize {
                 if !db.appendLocalPhotoInventoryBatch(batch) { succeeded = false }
                 batch.removeAll(keepingCapacity: true)
                 publishForegroundBaselineProgress(PhotoKitBaselineProgress(completed: processed, total: assets.count, stage: .inventory))
