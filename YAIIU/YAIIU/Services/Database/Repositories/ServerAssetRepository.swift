@@ -406,32 +406,15 @@ final class ServerAssetRepository {
 
     // MARK: - Delete Methods
     
-    @discardableResult
     /// `retainingMetadata` is for trashed assets: their iCloud ID and source
     /// checksum move to `server_asset_metadata_pending` so a restore (an AssetV2
     /// upsert, with no metadata event) gets them back. A permanent delete drops
     /// any staged metadata for the asset.
+    @discardableResult
     func deleteServerAssets(_ immichIds: [String], retainingMetadata: Bool = false) -> Bool {
-        connection.dbQueue.sync { [weak self] in
-            guard let self = self else { return false }
-            guard !immichIds.isEmpty else { return true }
-            
-            logDebug("Deleting \(immichIds.count) assets from server cache", category: .database)
-            
-            guard self.connection.beginTransaction() else {
-                logError("Failed to begin server asset delete transaction: \(self.connection.lastErrorMessage)", category: .database)
-                return false
-            }
-            
-            let sql = "DELETE FROM server_assets_cache WHERE immich_id = ?;"
-            var statement: OpaquePointer?
-            guard sqlite3_prepare_v2(self.connection.db, sql, -1, &statement, nil) == SQLITE_OK else {
-                self.connection.rollbackTransaction()
-                logError("Failed to prepare server asset deletes: \(self.connection.lastErrorMessage)", category: .database)
-                return false
-            }
-
-            let metadataSql = retainingMetadata
+        guard !immichIds.isEmpty else { return true }
+        let statements = [
+            retainingMetadata
                 ? """
                 INSERT INTO server_asset_metadata_pending (immich_id, icloud_id, source_checksum, adjustment_version)
                 SELECT immich_id, icloud_id, source_checksum, adjustment_version FROM server_assets_cache
@@ -442,74 +425,69 @@ final class ServerAssetRepository {
                     source_checksum = excluded.source_checksum,
                     adjustment_version = excluded.adjustment_version;
                 """
-                : "DELETE FROM server_asset_metadata_pending WHERE immich_id = ?;"
-            var metadataStatement: OpaquePointer?
-            guard sqlite3_prepare_v2(self.connection.db, metadataSql, -1, &metadataStatement, nil) == SQLITE_OK else {
-                sqlite3_finalize(statement)
-                self.connection.rollbackTransaction()
-                logError("Failed to prepare pending metadata update: \(self.connection.lastErrorMessage)", category: .database)
+                : "DELETE FROM server_asset_metadata_pending WHERE immich_id = ?;",
+            "DELETE FROM server_assets_cache WHERE immich_id = ?;",
+            // The caller rechecks photos by cached checksum, which misses assets the
+            // cache does not hold: a background upload deleted before the next sync,
+            // or one repeated while the asset was in the trash. Only the upload
+            // receipt links those to a photo.
+            """
+            UPDATE hash_cache SET checked_at = NULL
+            WHERE asset_id IN (SELECT asset_id FROM uploaded_assets WHERE immich_id = ?);
+            """,
+            // A completed job without a receipt blocks tracking of its replacement.
+            // The + keeps SQLite from scanning every completed job for each ID.
+            """
+            DELETE FROM upload_jobs
+            WHERE +status = 'completed' AND (asset_id, resource_type) IN (
+                SELECT asset_id, resource_type FROM uploaded_assets WHERE immich_id = ?
+            );
+            """,
+            // A stale receipt would mask the server deletion.
+            "DELETE FROM uploaded_assets WHERE immich_id = ?;",
+        ]
+
+        return connection.dbQueue.sync {
+            logDebug("Deleting \(immichIds.count) assets from server cache", category: .database)
+            guard connection.beginTransaction() else {
+                logError("Failed to begin server asset delete transaction: \(connection.lastErrorMessage)", category: .database)
                 return false
             }
-
-            var failed = false
-            for immichId in immichIds {
-                let stepped = autoreleasepool { () -> Bool in
-                    sqlite3_bind_text(metadataStatement, 1, (immichId as NSString).utf8String, -1, nil)
-                    sqlite3_bind_text(statement, 1, (immichId as NSString).utf8String, -1, nil)
-                    return sqlite3_step(metadataStatement) == SQLITE_DONE
-                        && sqlite3_step(statement) == SQLITE_DONE
-                }
-                if !stepped {
-                    failed = true
-                    logError("Failed to delete server asset: \(self.connection.lastErrorMessage)", category: .database)
-                    break
-                }
-                sqlite3_reset(metadataStatement)
-                sqlite3_clear_bindings(metadataStatement)
-                sqlite3_reset(statement)
-                sqlite3_clear_bindings(statement)
-            }
-            sqlite3_finalize(statement)
-            sqlite3_finalize(metadataStatement)
-
-            if failed {
-                self.connection.rollbackTransaction()
+            guard statements.allSatisfy({ runLocked($0, forEach: immichIds) }) else {
+                connection.rollbackTransaction()
                 return false
             }
-
-            // Remote deletions also invalidate local upload receipts for those
-            // Immich IDs, or a stale receipt would mask the server deletion.
-            let receiptSql = "DELETE FROM uploaded_assets WHERE immich_id = ?;"
-            var receiptStatement: OpaquePointer?
-            guard sqlite3_prepare_v2(self.connection.db, receiptSql, -1, &receiptStatement, nil) == SQLITE_OK else {
-                self.connection.rollbackTransaction()
-                return false
-            }
-            for id in immichIds {
-                sqlite3_reset(receiptStatement)
-                sqlite3_clear_bindings(receiptStatement)
-                let stepped = autoreleasepool { () -> Bool in
-                    sqlite3_bind_text(receiptStatement, 1, (id as NSString).utf8String, -1, nil)
-                    return sqlite3_step(receiptStatement) == SQLITE_DONE
-                }
-                if !stepped {
-                    failed = true
-                    break
-                }
-            }
-            sqlite3_finalize(receiptStatement)
-            if failed {
-                self.connection.rollbackTransaction()
-                return false
-            }
-
-            guard self.connection.commitTransaction() else {
-                logError("Failed to commit server asset deletes: \(self.connection.lastErrorMessage)", category: .database)
-                self.connection.rollbackTransaction()
+            guard connection.commitTransaction() else {
+                logError("Failed to commit server asset deletes: \(connection.lastErrorMessage)", category: .database)
+                connection.rollbackTransaction()
                 return false
             }
             return true
         }
+    }
+
+    /// Runs a statement whose only parameter is the immich ID, once per ID,
+    /// inside the caller's transaction on dbQueue.
+    private func runLocked(_ sql: String, forEach immichIds: [String]) -> Bool {
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_prepare_v2(connection.db, sql, -1, &statement, nil) == SQLITE_OK else {
+            logError("Failed to prepare server asset delete: \(connection.lastErrorMessage)", category: .database)
+            return false
+        }
+        for immichId in immichIds {
+            let stepped = autoreleasepool { () -> Bool in
+                sqlite3_bind_text(statement, 1, (immichId as NSString).utf8String, -1, nil)
+                return sqlite3_step(statement) == SQLITE_DONE
+            }
+            guard stepped else {
+                logError("Failed to delete server asset: \(connection.lastErrorMessage)", category: .database)
+                return false
+            }
+            sqlite3_reset(statement)
+            sqlite3_clear_bindings(statement)
+        }
+        return true
     }
     
     // MARK: - Query Methods

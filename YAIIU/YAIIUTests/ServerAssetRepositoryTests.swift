@@ -2210,6 +2210,31 @@ final class ServerAssetRepositoryTests: XCTestCase {
         XCTAssertNotNil(int("SELECT COUNT(*) FROM upload_jobs;"))
     }
 
+    func testUpgradeRechecksServerFlagsThatNothingExplains() async {
+        XCTAssertTrue(repository.saveServerAssets([
+            ServerAssetRecord(immichId: "plain", checksum: "plain-hash"),
+            ServerAssetRecord(immichId: "rewritten", checksum: "server-hash", sourceChecksum: "source-hash"),
+        ]))
+        execute("""
+            INSERT INTO hash_cache
+              (asset_id, sha1_hash, calculated_at, checked_at, is_on_server, raw_hash, has_raw, raw_on_server)
+            VALUES ('deleted', 'deleted-hash', 0, 1, 1, NULL, 0, 0),
+                   ('raw-deleted', 'plain-hash', 0, 1, 1, 'deleted-raw-hash', 1, 1),
+                   ('matches-checksum', 'plain-hash', 0, 1, 1, NULL, 0, 0),
+                   ('matches-source', 'source-hash', 0, 1, 1, NULL, 0, 0),
+                   ('has-receipt', 'unmatched-hash', 0, 1, 1, NULL, 0, 0),
+                   ('not-uploaded', 'other-hash', 0, 1, 0, NULL, 0, 0);
+            INSERT INTO uploaded_assets (asset_id, resource_type, filename, immich_id, uploaded_at)
+            VALUES ('has-receipt', 'jpeg', 'image.jpg', 'remote', 0);
+            PRAGMA user_version = 17;
+            """)
+
+        SQLiteConnection.testing(databasePath: databaseURL.path).ensureInitialized()
+
+        let unchecked = await uncheckedHashIds()
+        XCTAssertEqual(Set(unchecked), ["deleted", "raw-deleted"])
+    }
+
     func testReleasedV8DatabaseMigratesToAdjustmentVersionColumns() {
         execute("ALTER TABLE hash_cache DROP COLUMN asset_adjustment_version;")
         execute("ALTER TABLE uploaded_assets DROP COLUMN asset_adjustment_version;")
