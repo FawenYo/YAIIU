@@ -101,6 +101,13 @@ edited asset's background upload also sends its original resource; that resource
   match once (`InitialServerMatch`), because it cannot tell which photos the server already has. It
   waits at most 24 hours, since the match needs the app in the foreground. Queued jobs are cancelled
   when the app finds the whole asset on the server and this device uploaded no part of it.
+- Live Photos: the hash covers only the still, so a match does not prove that the server has the
+  video. The asset stream states it (`livePhotoVideoId`). After a sync or a match,
+  `LivePhotoLinkService.queueMissingVideos` marks Live Photos whose server still has no video
+  (`hash_cache.live_video_missing`), which shows them as not uploaded, and queues them behind newer
+  photos. The extension then uploads only the video, and the next sync links it. A cache from before
+  schema version 20 lacks this field, so the first sync after the upgrade receives every asset once
+  more without clearing the cache (`forgetAssetCheckpoint`).
 - Limit: uploads made before this tuple existed state `createdAt` without `adjustmentTime`. If such
   an asset was edited before upload and later reverted, it matches the edited server bytes. The
   official app accepts the same case.

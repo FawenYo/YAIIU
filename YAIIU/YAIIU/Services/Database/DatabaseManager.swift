@@ -75,6 +75,18 @@ final class DatabaseManager {
     func recordLivePhotoLink(localIdentifier: String, stillId: String, videoId: String) {
         uploadRepo.recordLivePhotoLink(localIdentifier: localIdentifier, stillId: stillId, videoId: videoId)
     }
+
+    func livePhotosWithoutServerVideo(among livePhotoIds: [String]) -> Set<String>? {
+        uploadRepo.livePhotosWithoutServerVideo(among: livePhotoIds)
+    }
+
+    func livePhotosMarkedVideoMissing() -> Set<String> {
+        uploadRepo.livePhotosMarkedVideoMissing()
+    }
+
+    func markLivePhotoVideosMissing(_ missing: Set<String>, clearing found: Set<String>) -> Bool {
+        uploadRepo.markLivePhotoVideosMissing(missing, clearing: found)
+    }
     
     func deleteUploadRecord(for localIdentifier: String) {
         uploadRepo.deleteUploadRecord(for: localIdentifier)
@@ -436,8 +448,11 @@ final class DatabaseManager {
     }
     
     @discardableResult
-    func saveSyncMetadata(lastSyncTime: Date, syncType: String, userId: String, serverURL: String, totalAssets: Int, lastAck: String? = nil) -> Bool {
-        serverRepo.saveSyncMetadata(lastSyncTime: lastSyncTime, syncType: syncType, userId: userId, serverURL: serverURL, totalAssets: totalAssets, lastAck: lastAck)
+    func saveSyncMetadata(lastSyncTime: Date, syncType: String, userId: String, serverURL: String, totalAssets: Int, lastAck: String?, hasLivePhotoVideos: Bool) -> Bool {
+        serverRepo.saveSyncMetadata(
+            lastSyncTime: lastSyncTime, syncType: syncType, userId: userId, serverURL: serverURL,
+            totalAssets: totalAssets, lastAck: lastAck, hasLivePhotoVideos: hasLivePhotoVideos
+        )
     }
     
     func getSyncMetadata() -> SyncMetadata? {

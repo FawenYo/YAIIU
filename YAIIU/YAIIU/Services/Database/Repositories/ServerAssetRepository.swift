@@ -25,8 +25,8 @@ final class ServerAssetRepository {
             
             let sql = """
             INSERT INTO server_assets_cache
-            (immich_id, checksum, source_checksum, original_filename, asset_type, updated_at, synced_at, icloud_id, owner_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (immich_id, checksum, source_checksum, original_filename, asset_type, updated_at, synced_at, icloud_id, owner_id, live_photo_video_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(immich_id) DO UPDATE SET
                 checksum = excluded.checksum,
                 source_checksum = COALESCE(excluded.source_checksum, server_assets_cache.source_checksum),
@@ -35,7 +35,8 @@ final class ServerAssetRepository {
                 updated_at = excluded.updated_at,
                 synced_at = excluded.synced_at,
                 icloud_id = COALESCE(excluded.icloud_id, server_assets_cache.icloud_id),
-                owner_id = COALESCE(excluded.owner_id, server_assets_cache.owner_id);
+                owner_id = COALESCE(excluded.owner_id, server_assets_cache.owner_id),
+                live_photo_video_id = excluded.live_photo_video_id;
             """
             
             var statement: OpaquePointer?
@@ -89,6 +90,12 @@ final class ServerAssetRepository {
                         sqlite3_bind_text(statement, 9, (ownerId as NSString).utf8String, -1, nil)
                     } else {
                         sqlite3_bind_null(statement, 9)
+                    }
+
+                    if let videoId = asset.livePhotoVideoId {
+                        sqlite3_bind_text(statement, 10, (videoId as NSString).utf8String, -1, nil)
+                    } else {
+                        sqlite3_bind_null(statement, 10)
                     }
                     return sqlite3_step(statement) == SQLITE_DONE
                 }
@@ -745,7 +752,8 @@ final class ServerAssetRepository {
         userId: String,
         serverURL: String,
         totalAssets: Int,
-        lastAck: String? = nil
+        lastAck: String? = nil,
+        hasLivePhotoVideos: Bool = true
     ) -> Bool {
         connection.dbQueue.sync { [weak self] in
             guard let self = self else { return false }
@@ -758,8 +766,8 @@ final class ServerAssetRepository {
 
             let sql = """
             INSERT OR REPLACE INTO sync_metadata
-            (id, last_sync_time, last_sync_type, user_id, total_assets, last_ack, server_url)
-            VALUES (1, ?, ?, ?, ?, ?, ?);
+            (id, last_sync_time, last_sync_type, user_id, total_assets, last_ack, server_url, has_live_photo_videos)
+            VALUES (1, ?, ?, ?, ?, ?, ?, ?);
             """
 
             var statement: OpaquePointer?
@@ -779,6 +787,7 @@ final class ServerAssetRepository {
                 sqlite3_bind_null(statement, 5)
             }
             sqlite3_bind_text(statement, 6, (serverURL as NSString).utf8String, -1, transient)
+            sqlite3_bind_int(statement, 7, hasLivePhotoVideos ? 1 : 0)
 
             if sqlite3_step(statement) != SQLITE_DONE {
                 logError("Failed to save sync metadata: \(self.connection.lastErrorMessage)", category: .database)
@@ -796,7 +805,7 @@ final class ServerAssetRepository {
         connection.dbQueue.sync { [weak self] in
             guard let self = self else { return }
 
-            let sql = "SELECT id, last_sync_time, last_sync_type, user_id, total_assets, last_ack, server_url FROM sync_metadata WHERE id = 1;"
+            let sql = "SELECT id, last_sync_time, last_sync_type, user_id, total_assets, last_ack, server_url, has_live_photo_videos FROM sync_metadata WHERE id = 1;"
             var statement: OpaquePointer?
 
             if sqlite3_prepare_v2(self.connection.db, sql, -1, &statement, nil) == SQLITE_OK {
@@ -816,7 +825,8 @@ final class ServerAssetRepository {
                         userId: userId,
                         serverURL: serverURL,
                         totalAssets: totalAssets,
-                        lastAck: lastAck
+                        lastAck: lastAck,
+                        hasLivePhotoVideos: sqlite3_column_int(statement, 7) != 0
                     )
                 }
             }

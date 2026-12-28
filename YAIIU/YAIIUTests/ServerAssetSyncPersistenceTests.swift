@@ -1,3 +1,4 @@
+import SQLite3
 import XCTest
 @testable import YAIIU
 
@@ -234,6 +235,66 @@ final class ServerAssetSyncPersistenceTests: XCTestCase {
             ownerId: "owner-1",
             deletedAt: nil
         )
+    }
+
+    /// An upgraded cache does not say which stills have a video. Every asset has
+    /// to arrive again, without clearing what the app already verified.
+    func testUpgradedCacheReceivesEveryAssetOnceMore() async throws {
+        let databaseURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("yaiiu-sync-\(UUID().uuidString).sqlite")
+        defer {
+            for suffix in ["", "-shm", "-wal"] {
+                try? FileManager.default.removeItem(atPath: databaseURL.path + suffix)
+            }
+        }
+        let connection = SQLiteConnection.testing(databasePath: databaseURL.path)
+        connection.ensureInitialized()
+        let hashes = HashCacheRepository(connection: connection)
+        let uploads = UploadRecordRepository(connection: connection)
+        let store = RepositoryStore(connection: connection)
+        let operations = OperationRecorder()
+        let api = APIStub(operations: operations, metadataResets: 0)
+        let service = ServerAssetSyncService(apiService: api, dbManager: store)
+        func still(_ id: String, video: String? = nil) -> StreamAsset {
+            StreamAsset(
+                id: id, checksum: Data(id.utf8).base64EncodedString(), originalFileName: "\(id).heic",
+                fileCreatedAt: nil, type: "IMAGE", ownerId: "owner-1", deletedAt: nil, livePhotoVideoId: video
+            )
+        }
+        func isMissing() -> Set<String>? { uploads.livePhotosWithoutServerVideo(among: ["with-video", "without-video"]) }
+
+        api.assetBatches = [[still("with-video", video: "video-1"), still("without-video")]]
+        guard case .success = await sync(service) else { return XCTFail("Expected full sync to succeed") }
+        for id in ["with-video", "without-video"] {
+            let hash = try XCTUnwrap(ServerAssetSyncService.convertBase64ToHex(Data(id.utf8).base64EncodedString()))
+            hashes.saveServerVerifiedHashes([(id, hash, nil, nil, "adj:none")])
+        }
+        XCTAssertEqual(isMissing(), ["without-video"])
+        XCTAssertFalse(operations.values.contains("forget-asset-checkpoint"))
+
+        XCTAssertEqual(sqlite3_exec(connection.db, """
+            UPDATE server_assets_cache SET live_photo_video_id = NULL;
+            UPDATE sync_metadata SET has_live_photo_videos = 0;
+            """, nil, nil, nil), SQLITE_OK)
+
+        // A server that rejects the request must not break the sync.
+        api.failsForgettingCheckpoint = true
+        guard case .success = await sync(service) else { return XCTFail("Expected delta sync to succeed") }
+        XCTAssertEqual(store.getSyncMetadata()?.hasLivePhotoVideos, false)
+
+        api.failsForgettingCheckpoint = false
+        guard case .success = await sync(service) else { return XCTFail("Expected replayed sync to succeed") }
+        XCTAssertEqual(store.getSyncMetadata()?.hasLivePhotoVideos, true)
+        XCTAssertEqual(isMissing(), ["without-video"])
+        XCTAssertFalse(hashes.hasUncheckedHashes())
+
+        guard case .success = await sync(service) else { return XCTFail("Expected delta sync to succeed") }
+        XCTAssertEqual(operations.values.filter { $0 == "forget-asset-checkpoint" }.count, 2)
+
+        // Linking the video later reaches the cache as an ordinary change.
+        api.assetBatches = [[still("without-video", video: "video-2")]]
+        guard case .success = await sync(service) else { return XCTFail("Expected delta sync to succeed") }
+        XCTAssertEqual(isMissing(), [])
     }
 
     func testAssetBatchesPersistWhileStreaming() async throws {
@@ -511,7 +572,7 @@ final class ServerAssetSyncPersistenceTests: XCTestCase {
         }
         let firstSync = await syncAndVerify([cached])
         XCTAssertTrue(firstSync)
-        XCTAssertEqual(background.getAllAssetsOnServer(), ["reuploaded"])
+        XCTAssertEqual(background.getServerCopies().complete, ["reuploaded"])
 
         let trashSync = await syncAndVerify([StreamAsset(
             id: cached.id, checksum: cached.checksum, originalFileName: nil, fileCreatedAt: nil,
@@ -519,14 +580,14 @@ final class ServerAssetSyncPersistenceTests: XCTestCase {
         )])
         XCTAssertTrue(trashSync)
         ["never-synced", "reuploaded", "kept"].forEach(uploadInBackground)
-        XCTAssertEqual(background.getAllAssetsOnServer(), ["never-synced", "reuploaded", "kept"])
+        XCTAssertEqual(background.getServerCopies().complete, ["never-synced", "reuploaded", "kept"])
 
         let deleteSync = await syncAndVerify([
             .deleted(id: "never-synced-remote"), .deleted(id: "reuploaded-remote"),
         ])
         XCTAssertTrue(deleteSync)
 
-        XCTAssertEqual(background.getAllAssetsOnServer(), ["kept"])
+        XCTAssertEqual(background.getServerCopies().complete, ["kept"])
         // The extension must be able to track the replacement uploads.
         for asset in ["never-synced", "reuploaded", "kept"] {
             background.createOrUpdateJob(
@@ -688,6 +749,12 @@ private final class APIStub: ServerAssetSyncAPI, @unchecked Sendable {
         ackHistory.append(acks)
         operations.append("send-acks")
     }
+
+    var failsForgettingCheckpoint = false
+    func forgetAssetCheckpoint(serverURL: String, apiKey: String) async throws {
+        operations.append("forget-asset-checkpoint")
+        if failsForgettingCheckpoint { throw ImmichAPIError.serverError(statusCode: 404, message: "") }
+    }
 }
 
 private final class StoreStub: ServerAssetSyncStore, @unchecked Sendable {
@@ -755,7 +822,8 @@ private final class StoreStub: ServerAssetSyncStore, @unchecked Sendable {
         userId: String,
         serverURL: String,
         totalAssets: Int,
-        lastAck: String?
+        lastAck: String?,
+        hasLivePhotoVideos: Bool
     ) -> Bool {
         operations.append("save-sync-metadata")
         savedLastAck = lastAck
@@ -794,10 +862,10 @@ private final class RepositoryStore: ServerAssetSyncStore, @unchecked Sendable {
     }
     func pendingSourceChecksums(for immichIds: [String]) -> [String] { assets.pendingSourceChecksums(for: immichIds) }
     func applyMetadataChanges(_ changes: AssetMetadataChanges) -> Bool { assets.applyMetadataChanges(changes) }
-    func saveSyncMetadata(lastSyncTime: Date, syncType: String, userId: String, serverURL: String, totalAssets: Int, lastAck: String?) -> Bool {
+    func saveSyncMetadata(lastSyncTime: Date, syncType: String, userId: String, serverURL: String, totalAssets: Int, lastAck: String?, hasLivePhotoVideos: Bool) -> Bool {
         assets.saveSyncMetadata(
-            lastSyncTime: lastSyncTime, syncType: syncType, userId: userId,
-            serverURL: serverURL, totalAssets: totalAssets, lastAck: lastAck
+            lastSyncTime: lastSyncTime, syncType: syncType, userId: userId, serverURL: serverURL,
+            totalAssets: totalAssets, lastAck: lastAck, hasLivePhotoVideos: hasLivePhotoVideos
         )
     }
     func getServerAssetsCacheCount() -> Int { assets.getServerAssetsCacheCount() }

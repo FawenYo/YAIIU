@@ -19,6 +19,35 @@ final class BackgroundUploadPolicyTests: XCTestCase {
         }
     }
 
+    func testServerCopiesUploadOnlyWhatTheServerLacks() {
+        let copies = ServerCopies(
+            complete: ["done", "no-video"], primaryOnly: ["no-raw", "no-raw-no-video"], rawOnly: ["raw-only"],
+            livePhotosWithoutVideo: ["no-video", "no-raw-no-video"]
+        )
+        func uploads(_ id: String, live: Bool, receipt: Bool = false) -> [String] {
+            ["jpeg", "video", "raw"].filter {
+                !copies.contains($0, of: id, isLivePhoto: live, hasUploadReceipt: receipt)
+            }
+        }
+
+        XCTAssertEqual(uploads("done", live: true), [])
+        XCTAssertEqual(uploads("no-video", live: true), ["video"])
+        XCTAssertEqual(uploads("no-raw", live: true), ["raw"])
+        XCTAssertEqual(uploads("no-raw-no-video", live: true), ["video", "raw"])
+        XCTAssertEqual(uploads("raw-only", live: true), ["jpeg", "video"])
+        XCTAssertEqual(uploads("unknown", live: true), ["jpeg", "video", "raw"])
+        // This device uploaded a part, so the video is a separate job that may have failed.
+        XCTAssertEqual(uploads("done", live: true, receipt: true), ["video"])
+        // Live was turned off on the phone, or the asset is an ordinary video.
+        XCTAssertEqual(uploads("no-video", live: false), [])
+
+        XCTAssertTrue(copies.isSettled("done", isLivePhoto: true, hasUploadReceipt: false))
+        XCTAssertFalse(copies.isSettled("done", isLivePhoto: true, hasUploadReceipt: true))
+        XCTAssertTrue(copies.isSettled("done", isLivePhoto: false, hasUploadReceipt: true))
+        XCTAssertFalse(copies.isSettled("no-video", isLivePhoto: true, hasUploadReceipt: false))
+        XCTAssertFalse(copies.isSettled("no-raw", isLivePhoto: true, hasUploadReceipt: false))
+    }
+
     func testAdjustmentVersionUsesWholeSecondsLikeImmich() {
         XCTAssertEqual(
             PhotoAssetAdjustmentVersion.make(adjustmentTimestamp: Date(timeIntervalSince1970: 1_714_566_896.75)),

@@ -134,6 +134,16 @@ final class UploadRecordRepository {
         }
         
         sqlite3_finalize(statement)
+
+        guard resourceType == "video" else { return }
+        var clear: OpaquePointer?
+        defer { sqlite3_finalize(clear) }
+        guard sqlite3_prepare_v2(
+            connection.db, "UPDATE hash_cache SET live_video_missing = 0 WHERE asset_id = ? AND live_video_missing = 1;",
+            -1, &clear, nil
+        ) == SQLITE_OK else { return }
+        sqlite3_bind_text(clear, 1, localIdentifier, -1, Self.transient)
+        sqlite3_step(clear)
     }
     
     // MARK: - Count Methods
@@ -478,6 +488,91 @@ final class UploadRecordRepository {
             sqlite3_bind_text(statement, 3, videoId, -1, Self.transient)
             sqlite3_bind_double(statement, 4, Date().timeIntervalSince1970)
             sqlite3_step(statement)
+        }
+    }
+
+    /// Live Photos whose still is on the server without a video, and whose video
+    /// this device has not uploaded. nil when the lookup failed.
+    func livePhotosWithoutServerVideo(among livePhotoIds: [String]) -> Set<String>? {
+        connection.ensureInitialized()
+        // Two checksum branches for the same reason as in unlinkedLivePhotoPairs.
+        let serverStill = { (condition: String) in """
+            EXISTS (SELECT 1 FROM server_assets_cache s
+                    WHERE s.source_checksum = h.sha1_hash AND s.asset_type = 'IMAGE' \(condition))
+            OR EXISTS (SELECT 1 FROM server_assets_cache s
+                    WHERE s.checksum = h.sha1_hash AND s.source_checksum IS NULL AND s.asset_type = 'IMAGE' \(condition))
+            """ }
+        let sql = """
+            SELECT h.asset_id FROM hash_cache h
+            WHERE h.asset_id = ? AND h.is_on_server = 1
+              AND NOT EXISTS (
+                SELECT 1 FROM uploaded_assets v WHERE v.asset_id = h.asset_id AND v.resource_type = 'video'
+              )
+              AND (\(serverStill("")))
+              AND NOT (\(serverStill("AND s.live_photo_video_id IS NOT NULL")));
+            """
+        return connection.dbQueue.sync {
+            var statement: OpaquePointer?
+            defer { sqlite3_finalize(statement) }
+            guard sqlite3_prepare_v2(connection.db, sql, -1, &statement, nil) == SQLITE_OK else {
+                logError("Could not look for Live Photos without a video: \(connection.lastErrorMessage)", category: .database)
+                return nil
+            }
+            var missing = Set<String>()
+            for id in livePhotoIds {
+                sqlite3_bind_text(statement, 1, id, -1, Self.transient)
+                switch sqlite3_step(statement) {
+                case SQLITE_ROW: missing.insert(id)
+                case SQLITE_DONE: break
+                default:
+                    logError("Could not look for Live Photos without a video: \(connection.lastErrorMessage)", category: .database)
+                    return nil
+                }
+                sqlite3_reset(statement)
+            }
+            return missing
+        }
+    }
+
+    func livePhotosMarkedVideoMissing() -> Set<String> {
+        connection.ensureInitialized()
+        return connection.dbQueue.sync {
+            var statement: OpaquePointer?
+            defer { sqlite3_finalize(statement) }
+            guard sqlite3_prepare_v2(
+                connection.db, "SELECT asset_id FROM hash_cache WHERE live_video_missing = 1;", -1, &statement, nil
+            ) == SQLITE_OK else { return [] }
+            var marked = Set<String>()
+            while sqlite3_step(statement) == SQLITE_ROW {
+                if let id = sqlite3_column_text(statement, 0) { marked.insert(String(cString: id)) }
+            }
+            return marked
+        }
+    }
+
+    func markLivePhotoVideosMissing(_ missing: Set<String>, clearing found: Set<String>) -> Bool {
+        connection.ensureInitialized()
+        return connection.dbQueue.sync {
+            guard connection.beginTransaction() else { return false }
+            var statement: OpaquePointer?
+            defer { sqlite3_finalize(statement) }
+            var succeeded = sqlite3_prepare_v2(
+                connection.db, "UPDATE hash_cache SET live_video_missing = ? WHERE asset_id = ?;", -1, &statement, nil
+            ) == SQLITE_OK
+            for (ids, value) in [(missing, Int32(1)), (found, Int32(0))] {
+                for id in ids where succeeded {
+                    sqlite3_bind_int(statement, 1, value)
+                    sqlite3_bind_text(statement, 2, id, -1, Self.transient)
+                    succeeded = sqlite3_step(statement) == SQLITE_DONE
+                    sqlite3_reset(statement)
+                }
+            }
+            guard succeeded, connection.commitTransaction() else {
+                logError("Could not mark Live Photos without a video: \(connection.lastErrorMessage)", category: .database)
+                connection.rollbackTransaction()
+                return false
+            }
+            return true
         }
     }
 

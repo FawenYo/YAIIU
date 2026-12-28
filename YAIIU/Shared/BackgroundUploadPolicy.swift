@@ -9,6 +9,37 @@ public enum BackgroundUploadNetworkInterface: Equatable {
     case unknown
 }
 
+/// Which copies of each asset the server has, as far as the app has verified.
+struct ServerCopies {
+    /// The still or video, and any RAW.
+    var complete = Set<String>()
+    var primaryOnly = Set<String>()
+    var rawOnly = Set<String>()
+    /// Live Photos whose still is on the server without its video.
+    var livePhotosWithoutVideo = Set<String>()
+
+    /// The app verifies only a Live Photo's still. Its video counts as uploaded
+    /// unless the app found it missing, or this device uploaded a part of the
+    /// photo, whose video is then a separate job that may still fail.
+    func isSettled(_ assetId: String, isLivePhoto: Bool, hasUploadReceipt: @autoclosure () -> Bool) -> Bool {
+        complete.contains(assetId)
+            && (!isLivePhoto || hasLivePhotoVideo(assetId, hasUploadReceipt: hasUploadReceipt()))
+    }
+
+    func contains(
+        _ resourceType: String, of assetId: String, isLivePhoto: Bool, hasUploadReceipt: @autoclosure () -> Bool
+    ) -> Bool {
+        if resourceType == "raw" { return complete.contains(assetId) || rawOnly.contains(assetId) }
+        guard complete.contains(assetId) || primaryOnly.contains(assetId) else { return false }
+        return resourceType != "video" || !isLivePhoto
+            || hasLivePhotoVideo(assetId, hasUploadReceipt: hasUploadReceipt())
+    }
+
+    private func hasLivePhotoVideo(_ assetId: String, hasUploadReceipt: @autoclosure () -> Bool) -> Bool {
+        !livePhotosWithoutVideo.contains(assetId) && !hasUploadReceipt()
+    }
+}
+
 public enum BackgroundUploadPolicy {
     /// Existing retry and acknowledgement jobs are not subject to this policy.
     public static func canCreateNewJobs(

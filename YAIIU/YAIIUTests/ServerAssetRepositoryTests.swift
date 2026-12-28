@@ -649,6 +649,96 @@ final class ServerAssetRepositoryTests: XCTestCase {
         )
     }
 
+    func testLivePhotoStaysNotUploadedUntilItsVideoArrives() async throws {
+        let background = BackgroundUploadDatabase(testingDatabasePath: databaseURL.path)
+        execute("""
+            INSERT INTO server_assets_cache
+              (immich_id, checksum, source_checksum, asset_type, synced_at, live_photo_video_id)
+            VALUES ('s1', 'a', NULL, 'IMAGE', 0, NULL),
+                   ('s2', 'rewritten', 'b', 'IMAGE', 0, NULL),
+                   ('s3', 'c', NULL, 'IMAGE', 0, 'v3'),
+                   ('s4', 'd', NULL, 'IMAGE', 0, NULL),
+                   ('s5', 'copy', 'd', 'IMAGE', 0, 'v5'),
+                   ('s6', 'e', NULL, 'IMAGE', 0, NULL),
+                   ('s7', 'f', NULL, 'VIDEO', 0, NULL);
+            INSERT INTO hash_cache (asset_id, sha1_hash, calculated_at, checked_at, is_on_server)
+            VALUES ('no-video', 'a', 0, 1, 1), ('no-video-rewritten', 'b', 0, 1, 1), ('linked', 'c', 0, 1, 1),
+                   ('another-copy-linked', 'd', 0, 1, 1), ('video-uploaded-here', 'e', 0, 1, 1),
+                   ('hash-of-a-video', 'f', 0, 1, 1), ('not-on-server', 'g', 0, 1, 0), ('not-cached', 'h', 0, 1, 1);
+            INSERT INTO uploaded_assets (asset_id, resource_type, filename, immich_id, uploaded_at)
+            VALUES ('video-uploaded-here', 'video', 'e.mov', 'v6', 1);
+            INSERT INTO local_photo_assets (asset_id) SELECT asset_id FROM hash_cache;
+            INSERT OR REPLACE INTO local_photo_inventory_state (id, is_ready) VALUES (1, 1);
+            """)
+        let ids = ["no-video", "no-video-rewritten", "linked", "another-copy-linked", "video-uploaded-here",
+                   "hash-of-a-video", "not-on-server", "not-cached", "never-hashed"]
+        let missing = try XCTUnwrap(uploadRepository.livePhotosWithoutServerVideo(among: ids))
+        XCTAssertEqual(missing, ["no-video", "no-video-rewritten"])
+        XCTAssertEqual(hashRepository.countNotUploadedVisibleAssets(), 1)
+
+        XCTAssertTrue(uploadRepository.markLivePhotoVideosMissing(missing, clearing: []))
+        XCTAssertEqual(uploadRepository.livePhotosMarkedVideoMissing(), missing)
+        XCTAssertEqual(background.getServerCopies().livePhotosWithoutVideo, missing)
+        XCTAssertFalse(background.isMatchedOnServer(assetId: "no-video"))
+        XCTAssertTrue(background.isMatchedOnServer(assetId: "linked"))
+        XCTAssertEqual(hashRepository.countNotUploadedVisibleAssets(), 3)
+        let before = await syncStatus()
+        XCTAssertEqual(before["no-video"], .notUploaded)
+        XCTAssertEqual(before["linked"], .uploaded)
+
+        // The repair waits behind photos taken later, and the settled-asset prune keeps it.
+        try background.enqueueAssets(missing, afterNewAssets: true)
+        try background.enqueueAssets(["linked"])
+        XCTAssertEqual(try background.getQueuedAssetIds(limit: 1), ["linked"])
+        XCTAssertEqual(try background.getQueuedAssetsOnServer(after: nil, limit: 10).map(\.assetId), ["linked"])
+
+        background.recordUploadedAsset(
+            assetId: "no-video", resourceType: "video", filename: "a.mov", immichId: "v1",
+            fileSize: 1, isDuplicate: false, marksAssetOnServer: false
+        )
+        uploadRepository.recordUploadedAsset(
+            localIdentifier: "no-video-rewritten", resourceType: "video", filename: "b.mov", immichId: "v2"
+        )
+        XCTAssertEqual(uploadRepository.livePhotosMarkedVideoMissing(), [])
+        XCTAssertEqual(uploadRepository.livePhotosWithoutServerVideo(among: ids), [])
+        XCTAssertEqual(hashRepository.countNotUploadedVisibleAssets(), 1)
+        let after = await syncStatus()
+        XCTAssertEqual(after["no-video"], .uploaded)
+
+        XCTAssertTrue(uploadRepository.markLivePhotoVideosMissing(["linked"], clearing: []))
+        XCTAssertTrue(uploadRepository.markLivePhotoVideosMissing([], clearing: ["linked"]))
+        XCTAssertEqual(uploadRepository.livePhotosMarkedVideoMissing(), [])
+    }
+
+    private func syncStatus() async -> PhotoStatusTable {
+        await withCheckedContinuation { continuation in
+            hashRepository.getAllSyncStatusAsync(uploadedResourceTypes: [:], hasServerCache: true) {
+                continuation.resume(returning: $0)
+            }
+        }
+    }
+
+    func testUpgradeKeepsUploadedStateAndAsksForLivePhotoVideos() {
+        execute("""
+            INSERT INTO hash_cache (asset_id, sha1_hash, calculated_at, checked_at, is_on_server)
+            VALUES ('kept', 'a', 0, 1, 1);
+            INSERT INTO sync_metadata (id, last_sync_time, user_id, last_ack, server_url)
+            VALUES (1, 1, 'owner-1', 'AssetV2|1', 'https://immich.example');
+            ALTER TABLE hash_cache DROP COLUMN live_video_missing;
+            ALTER TABLE server_assets_cache DROP COLUMN live_photo_video_id;
+            ALTER TABLE sync_metadata DROP COLUMN has_live_photo_videos;
+            PRAGMA user_version = 19;
+            """)
+        let upgraded = SQLiteConnection.testing(databasePath: databaseURL.path)
+        upgraded.ensureInitialized()
+
+        let metadata = ServerAssetRepository(connection: upgraded).getSyncMetadata()
+        XCTAssertEqual(metadata?.lastAck, "AssetV2|1")
+        XCTAssertEqual(metadata?.hasLivePhotoVideos, false)
+        XCTAssertFalse(HashCacheRepository(connection: upgraded).hasUncheckedHashes())
+        XCTAssertEqual(UploadRecordRepository(connection: upgraded).livePhotosMarkedVideoMissing(), [])
+    }
+
     func testMetadataRetryInvalidatesOnlyRequestedLocalHashes() async {
         execute("""
             INSERT INTO hash_cache (asset_id, sha1_hash, calculated_at, checked_at)

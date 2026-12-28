@@ -175,6 +175,15 @@ final class SyncStreamParserTests: XCTestCase {
         XCTAssertEqual(Set(result.acks), Set(result.acksByType.values))
     }
 
+    func testAssetParserReadsTheVideoOfALivePhoto() throws {
+        let data = Data("""
+        {"type":"AssetV2","ack":"AssetV2|ack-1","data":{"id":"live","checksum":"c","ownerId":"owner-1","livePhotoVideoId":"video-1"}}
+        {"type":"AssetV2","ack":"AssetV2|ack-2","data":{"id":"still","checksum":"c","ownerId":"owner-1","livePhotoVideoId":null}}
+        """.utf8)
+
+        XCTAssertEqual(ImmichAPIService.parseAssetStream(data).assets.map(\.livePhotoVideoId), ["video-1", nil])
+    }
+
     func testParsersSkipMalformedLines() throws {
         let data = Data("""
         not-json
