@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"bufio"
 	"bytes"
 	"fmt"
 	"io"
@@ -122,30 +123,67 @@ func TestInterruptedUploadIsIncompleteAtImmich(t *testing.T) {
 				}
 			}))
 			defer immich.Close()
-			// The proxy waits for Immich to answer, so a complete upload is
-			// always known by the time the proxy is done with the request.
-			upload, handled := BackgroundUploadHandler(immich.URL), make(chan struct{})
-			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				upload(w, r)
-				close(handled)
-			}))
+			proxy := httptest.NewServer(BackgroundUploadHandler(immich.URL))
 			defer proxy.Close()
 
 			phone, err := net.Dial("tcp", proxy.Listener.Addr().String())
 			if err != nil {
 				t.Fatal(err)
 			}
+			defer phone.Close()
 			fmt.Fprintf(phone, "POST / HTTP/1.1\r\nHost: proxy\r\n%s", request)
-			phone.Close()
-			select {
-			case <-handled:
-			case <-time.After(5 * time.Second):
-				t.Fatal("the proxy still waits for the rest of the file")
+			// Stops sending but still reads, to see how the proxy responds.
+			_ = phone.(*net.TCPConn).CloseWrite()
+			_ = phone.SetReadDeadline(time.Now().Add(5 * time.Second))
+			response, err := http.ReadResponse(bufio.NewReader(phone), nil)
+			if err != nil {
+				t.Fatal(err)
 			}
+			// The proxy waits for Immich, so a complete upload is known by now.
 			select {
 			case <-complete:
 				t.Fatal("Immich received a complete upload")
 			default:
+			}
+			if response.StatusCode != http.StatusBadRequest {
+				t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusBadRequest)
+			}
+		})
+	}
+}
+
+// Immich can stall at any point of its response. The upload must still end.
+func TestBackgroundUploadGivesUpOnStalledImmich(t *testing.T) {
+	defer func(original time.Duration) { immichResponseTimeout = original }(immichResponseTimeout)
+	immichResponseTimeout = 100 * time.Millisecond
+
+	for name, sendsHeaders := range map[string]bool{"before the headers": false, "after the headers": true} {
+		t.Run(name, func(t *testing.T) {
+			immich := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				if sendsHeaders {
+					w.WriteHeader(http.StatusCreated)
+					w.(http.Flusher).Flush()
+				}
+				<-r.Context().Done()
+			}))
+			defer immich.Close()
+			defer immich.CloseClientConnections()
+
+			req := httptest.NewRequest(http.MethodPost, "/api/assets/background", strings.NewReader("video"))
+			req.Header.Set("X-Filename", "clip.mov")
+			response, done := httptest.NewRecorder(), make(chan struct{})
+			go func() {
+				BackgroundUploadHandler(immich.URL).ServeHTTP(response, req)
+				close(done)
+			}()
+			select {
+			case <-done:
+				if response.Code != http.StatusBadGateway {
+					t.Fatalf("status = %d, want %d", response.Code, http.StatusBadGateway)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("still waiting for Immich")
 			}
 		})
 	}

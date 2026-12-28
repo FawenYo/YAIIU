@@ -3,6 +3,7 @@ package handlers
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -100,7 +101,7 @@ const immichAssetIDHeader = "X-YAIIU-Immich-Asset-Id"
 const sniffLength = 512
 
 // Starts once the whole file is sent, so it does not limit the upload itself.
-const immichResponseTimeout = 5 * time.Minute
+var immichResponseTimeout = 5 * time.Minute
 
 // clientBody remembers a failed read from the phone, which http.Client reports
 // the same way as a failure on the Immich side. Later reads fail as well: net/http
@@ -163,6 +164,15 @@ func BackgroundUploadHandler(immichServerURL string) http.HandlerFunc {
 		body := &clientBody{Reader: r.Body}
 		file, size := io.Reader(body), r.ContentLength
 
+		// Storing or sending the file also fails when the phone disconnects.
+		fail := func(message string, status int, err error) {
+			if body.failed.Load() {
+				message, status = "Failed to read request body", http.StatusBadRequest
+			}
+			log.Printf("[%s] %s: %v", clientIP, message, err)
+			http.Error(w, message, status)
+		}
+
 		// Last-resort safety net: if headers are missing or wrong, use magic byte
 		// detection to prevent video payloads from reaching Immich as image/jpeg.
 		// Runs before metadata normalization so a defaulted "upload.jpg" filename
@@ -190,8 +200,7 @@ func BackgroundUploadHandler(immichServerURL string) http.HandlerFunc {
 
 		image, err := storeWithTimezoneOffset(file, metadata.Filename, metadata.TimezoneOffset, clientIP)
 		if err != nil {
-			log.Printf("[%s] Failed to store image: %v", clientIP, err)
-			http.Error(w, "Failed to store image", http.StatusInternalServerError)
+			fail("Failed to store image", http.StatusInternalServerError, err)
 			return
 		}
 		if image != nil {
@@ -212,9 +221,12 @@ func BackgroundUploadHandler(immichServerURL string) http.HandlerFunc {
 			return
 		}
 
-		// Forward to Immich server
+		// Forward to Immich server. This does not use r.Context(), so that Immich
+		// can finish storing a complete file after the phone disconnects.
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
 		immichURL := fmt.Sprintf("%s/api/assets", immichServerURL)
-		req, err := http.NewRequest(http.MethodPost, immichURL,
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, immichURL,
 			io.MultiReader(bytes.NewReader(head), file, bytes.NewReader(tail)))
 		if err != nil {
 			log.Printf("[%s] Failed to create request: %v", clientIP, err)
@@ -237,16 +249,12 @@ func BackgroundUploadHandler(immichServerURL string) http.HandlerFunc {
 		log.Printf("[%s] Streaming %s to Immich (%d bytes)", clientIP, metadata.Filename, size)
 		resp, err := client.Do(req)
 		if err != nil {
-			if body.failed.Load() {
-				log.Printf("[%s] Failed to read request body: %v", clientIP, err)
-				http.Error(w, "Failed to read request body", http.StatusBadRequest)
-				return
-			}
-			log.Printf("[%s] Failed to forward request to Immich: %v", clientIP, err)
-			http.Error(w, "Failed to forward request to Immich", http.StatusBadGateway)
+			fail("Failed to forward request to Immich", http.StatusBadGateway, err)
 			return
 		}
 		defer resp.Body.Close()
+		// ResponseHeaderTimeout does not cover the rest of the response.
+		defer time.AfterFunc(immichResponseTimeout, cancel).Stop()
 
 		// Copy response from Immich back to client
 		responseBody, err := io.ReadAll(resp.Body)
