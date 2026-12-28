@@ -1114,7 +1114,7 @@ final class HashCacheRepository {
             var statusMap = PhotoStatusTable()
             var statement: OpaquePointer?
             
-            let hashSql = "SELECT asset_id, is_on_server, checked_at, raw_hash, raw_on_server, has_raw FROM hash_cache;"
+            let hashSql = "SELECT asset_id, is_on_server, checked_at, raw_hash, raw_on_server, has_raw, live_video_missing FROM hash_cache;"
             if sqlite3_prepare_v2(self.connection.db, hashSql, -1, &statement, nil) == SQLITE_OK {
                 while sqlite3_step(statement) == SQLITE_ROW {
                     if let cString = sqlite3_column_text(statement, 0) {
@@ -1138,6 +1138,7 @@ final class HashCacheRepository {
                             let hasUploadedPrimary = hasUploadedNonRAW || hasUploadedRAW
                             isFullyUploaded = hasUploadedPrimary || primaryOnServer
                         }
+                        if sqlite3_column_int(statement, 6) == 1 { isFullyUploaded = false }
                         
                         if !hasBeenChecked && hasServerCache {
                             statusMap[identifier] = .pending
@@ -1632,8 +1633,9 @@ final class HashCacheRepository {
     }
 
     /// Mirror getAllSyncStatusAsync: an unchecked hash with a server cache is
-    /// pending; RAW pairs require both primary and RAW resources. Receipts count
-    /// as uploaded even when the hash cache has an older is_on_server value.
+    /// pending; RAW pairs require both primary and RAW resources, and a Live
+    /// Photo also needs its video. Receipts count as uploaded even when the
+    /// hash cache has an older is_on_server value.
     /// Counts only assets the grid can display, so the badge matches the
     /// Not Uploaded gallery; non-representative burst frames are excluded.
     func countNotUploadedVisibleAssets() -> Int? {
@@ -1660,6 +1662,7 @@ final class HashCacheRepository {
                     OR (h.checked_at IS NULL AND EXISTS (
                         SELECT 1 FROM server_assets_cache LIMIT 1
                     ))
+                    OR h.live_video_missing = 1
                     OR (COALESCE(h.has_raw, 0) = 1 AND (
                         (COALESCE(h.is_on_server, 0) != 1 AND NOT EXISTS (
                             SELECT 1 FROM uploaded_assets u

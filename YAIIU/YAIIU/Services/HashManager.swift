@@ -565,7 +565,7 @@ class HashManager: ObservableObject {
         totalAssetsToProcess = 0
     }
     
-    private func loadCachedStatus() {
+    func loadCachedStatus() {
         Task { @MainActor [weak self] in
             guard let self else { return }
             // Invalidate the badge while SQLite is being reloaded. The old
@@ -796,6 +796,7 @@ class HashManager: ObservableObject {
 
     private func allowBackgroundUploads() {
         SharedSettings.shared.initialServerMatch.complete(startedAt: runStartedAt)
+        Task { await LivePhotoLinkService.shared.queueMissingVideos() }
     }
 
     private struct ReusedChecksum {

@@ -928,19 +928,26 @@ class ImmichAPIService: NSObject {
     /// Sends ack values to the server to mark events as processed, enabling incremental stream next call.
     func sendSyncAck(acks: [String], serverURL: String, apiKey: String) async throws {
         logDebug("Sending sync ack: \(acks)", category: .api)
+        try await changeSyncAcks(method: "POST", body: ["acks": acks], serverURL: serverURL, apiKey: apiKey)
+    }
 
+    /// Makes the next asset stream send every asset again. Deletions and
+    /// metadata keep their checkpoints.
+    func forgetAssetCheckpoint(serverURL: String, apiKey: String) async throws {
+        try await changeSyncAcks(method: "DELETE", body: ["types": ["AssetV2"]], serverURL: serverURL, apiKey: apiKey)
+    }
+
+    private func changeSyncAcks(method: String, body: [String: Any], serverURL: String, apiKey: String) async throws {
         guard let url = URL(string: "\(serverURL)/api/sync/ack") else {
             throw ImmichAPIError.invalidURL
         }
 
         var request = URLRequest(url: url)
-        request.httpMethod = "POST"
+        request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.timeoutInterval = 30
-
-        let body: [String: Any] = ["acks": acks]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -951,7 +958,7 @@ class ImmichAPIService: NSObject {
 
         guard httpResponse.statusCode == 200 || httpResponse.statusCode == 204 else {
             let errorMessage = String(data: data, encoding: .utf8) ?? "Unknown error"
-            logError("Sync ack failed: HTTP \(httpResponse.statusCode) - \(errorMessage)", category: .api)
+            logError("Sync ack \(method) failed: HTTP \(httpResponse.statusCode) - \(errorMessage)", category: .api)
             throw ImmichAPIError.serverError(statusCode: httpResponse.statusCode, message: errorMessage)
         }
     }
@@ -1143,7 +1150,8 @@ class ImmichAPIService: NSObject {
                     fileCreatedAt: entityData["fileCreatedAt"] as? String,
                     type: entityData["type"] as? String,
                     ownerId: ownerId,
-                    deletedAt: entityData["deletedAt"] as? String
+                    deletedAt: entityData["deletedAt"] as? String,
+                    livePhotoVideoId: entityData["livePhotoVideoId"] as? String
                 ))
                 collectLatestAck(from: object, into: &acksByType)
             case "AssetDeleteV1":
@@ -1355,6 +1363,7 @@ struct StreamAsset {
     let deletedAt: String?
     /// Set for AssetDeleteV1 delete events, which only carry the asset id.
     let deleteEvent: Bool
+    let livePhotoVideoId: String?
 
     init(
         id: String,
@@ -1364,7 +1373,8 @@ struct StreamAsset {
         type: String?,
         ownerId: String?,
         deletedAt: String?,
-        deleteEvent: Bool = false
+        deleteEvent: Bool = false,
+        livePhotoVideoId: String? = nil
     ) {
         self.id = id
         self.checksum = checksum
@@ -1374,6 +1384,7 @@ struct StreamAsset {
         self.ownerId = ownerId
         self.deletedAt = deletedAt
         self.deleteEvent = deleteEvent
+        self.livePhotoVideoId = livePhotoVideoId
     }
 
     var isDeleted: Bool { deleteEvent || deletedAt != nil }

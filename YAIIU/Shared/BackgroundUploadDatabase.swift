@@ -581,6 +581,7 @@ final class BackgroundUploadDatabase {
             }
             
             sqlite3_step(stmt)
+            if resourceType == "video" { clearLivePhotoVideoMissing(assetId) }
             guard marksAssetOnServer else { return }
             // Per-resource server flags: raw uploads confirm only the raw copy.
             let flagColumn = resourceType == "raw" ? "raw_on_server" : "is_on_server"
@@ -596,6 +597,15 @@ final class BackgroundUploadDatabase {
         }
     }
     
+    private func clearLivePhotoVideoMissing(_ assetId: String) {
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        let sql = "UPDATE hash_cache SET live_video_missing = 0 WHERE asset_id = ? AND live_video_missing = 1"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+        sqlite3_bind_text(stmt, 1, assetId, -1, SQLITE_TRANSIENT)
+        sqlite3_step(stmt)
+    }
+
     func isResourceUploaded(assetId: String, resourceType: String) -> Bool {
         queue.sync {
             let sql = "SELECT 1 FROM uploaded_assets WHERE asset_id = ? AND resource_type = ? LIMIT 1"
@@ -620,6 +630,7 @@ final class BackgroundUploadDatabase {
             let sql = """
                 SELECT 1 FROM hash_cache AS h
                 WHERE h.asset_id = ? AND h.is_on_server = 1 AND (h.has_raw = 0 OR h.raw_on_server = 1)
+                  AND h.live_video_missing = 0
                   AND NOT EXISTS (SELECT 1 FROM uploaded_assets AS u WHERE u.asset_id = h.asset_id)
             """
             var stmt: OpaquePointer?
@@ -890,7 +901,9 @@ final class BackgroundUploadDatabase {
 
     /// Durably queues assets discovered by bootstrap before a persistent change
     /// checkpoint is established. INSERT OR IGNORE makes replay safe.
-    func enqueueAssets(_ assetIds: Set<String>) throws {
+    /// `afterNewAssets` keeps a large repair from delaying the backup of photos
+    /// that are taken later: the queue is read by time, so it sorts far behind.
+    func enqueueAssets(_ assetIds: Set<String>, afterNewAssets: Bool = false) throws {
         guard !assetIds.isEmpty else { return }
         try queue.sync {
             guard let db else { throw sqliteError("Queue database unavailable") }
@@ -909,7 +922,7 @@ final class BackgroundUploadDatabase {
                 INSERT OR IGNORE INTO background_upload_queue (asset_id, enqueued_at)
                 VALUES (?, ?)
             """
-            let now = Date().timeIntervalSince1970
+            let now = (afterNewAssets ? Date.distantFuture : Date()).timeIntervalSince1970
 
             for assetId in assetIds {
                 var stmt: OpaquePointer?
@@ -1075,6 +1088,7 @@ final class BackgroundUploadDatabase {
                       SELECT 1 FROM hash_cache AS h
                       WHERE h.asset_id = q.asset_id
                         AND h.is_on_server = 1 AND (h.has_raw = 0 OR h.raw_on_server = 1)
+                        AND h.live_video_missing = 0
                   )
                   AND NOT EXISTS (
                       SELECT 1 FROM upload_jobs AS j
@@ -1238,55 +1252,34 @@ final class BackgroundUploadDatabase {
     // HashManager has already resolved local primary/RAW checksums against
     // server_assets_cache and persisted those results on hash_cache. The extension
     // consumes those flags; server_assets_cache itself has no local asset_id column.
-    func getAllAssetsOnServer() -> Set<String> {
+    func getServerCopies() -> ServerCopies {
         queue.sync {
-            var ids = Set<String>()
+            var copies = ServerCopies()
             let sql = """
-                SELECT asset_id FROM hash_cache
-                WHERE is_on_server = 1 AND (has_raw = 0 OR raw_on_server = 1)
+                SELECT asset_id, is_on_server, has_raw = 0 OR raw_on_server = 1, live_video_missing
+                FROM hash_cache WHERE is_on_server = 1 OR raw_on_server = 1
             """
             var stmt: OpaquePointer?
             defer { sqlite3_finalize(stmt) }
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
-                if let db { print("[BackgroundUploadDatabase] getAllAssetsOnServer: \(String(cString: sqlite3_errmsg(db)))") }
-                return ids
+                if let db { print("[BackgroundUploadDatabase] getServerCopies: \(String(cString: sqlite3_errmsg(db)))") }
+                return copies
             }
             while sqlite3_step(stmt) == SQLITE_ROW {
-                if let cStr = sqlite3_column_text(stmt, 0) {
-                    ids.insert(String(cString: cStr))
-                }
-            }
-            return ids
-        }
-    }
-
-    func getPartialServerCopyAssets() -> (primaryConfirmed: Set<String>, rawConfirmed: Set<String>) {
-        queue.sync {
-            var primaryConfirmed = Set<String>()
-            var rawConfirmed = Set<String>()
-            let sql = """
-                SELECT asset_id, CASE WHEN is_on_server = 1 THEN 'p' ELSE 'r' END
-                FROM hash_cache
-                WHERE (is_on_server = 1 AND has_raw = 1 AND raw_on_server = 0)
-                   OR (raw_on_server = 1 AND is_on_server = 0)
-            """
-            var stmt: OpaquePointer?
-            defer { sqlite3_finalize(stmt) }
-            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
-                if let db { print("[BackgroundUploadDatabase] getPartialServerCopyAssets: \(String(cString: sqlite3_errmsg(db)))") }
-                return (primaryConfirmed, rawConfirmed)
-            }
-            while sqlite3_step(stmt) == SQLITE_ROW {
-                guard let idPtr = sqlite3_column_text(stmt, 0),
-                      let kindPtr = sqlite3_column_text(stmt, 1) else { continue }
+                guard let idPtr = sqlite3_column_text(stmt, 0) else { continue }
                 let assetId = String(cString: idPtr)
-                if String(cString: kindPtr) == "p" {
-                    primaryConfirmed.insert(assetId)
-                } else {
-                    rawConfirmed.insert(assetId)
+                guard sqlite3_column_int(stmt, 1) == 1 else {
+                    copies.rawOnly.insert(assetId)
+                    continue
                 }
+                if sqlite3_column_int(stmt, 2) == 1 {
+                    copies.complete.insert(assetId)
+                } else {
+                    copies.primaryOnly.insert(assetId)
+                }
+                if sqlite3_column_int(stmt, 3) == 1 { copies.livePhotosWithoutVideo.insert(assetId) }
             }
-            return (primaryConfirmed, rawConfirmed)
+            return copies
         }
     }
     

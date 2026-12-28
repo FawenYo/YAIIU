@@ -31,6 +31,7 @@ struct ServerAssetRecord {
     let updatedAt: String?
     let iCloudId: String?
     let ownerId: String?
+    var livePhotoVideoId: String?
 
     init(immichId: String, checksum: String, sourceChecksum: String? = nil, originalFilename: String? = nil, assetType: String? = nil, updatedAt: String? = nil, iCloudId: String? = nil, ownerId: String? = nil) {
         self.immichId = immichId
@@ -75,6 +76,9 @@ struct SyncMetadata {
     let serverURL: String?
     let totalAssets: Int
     let lastAck: String?
+    /// False while the cache holds assets from before schema version 20, whose
+    /// missing `live_photo_video_id` does not mean that there is no video.
+    var hasLivePhotoVideos = true
 }
 
 struct MultiResourceHashRecord {

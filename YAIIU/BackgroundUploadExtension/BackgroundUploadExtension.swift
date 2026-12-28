@@ -1068,9 +1068,8 @@ final class BackgroundUploadExtensionCore {
                 }
             }
 
-            // A Live Photo's hash covers only its still. Keep it for the paired
-            // video check when YAIIU uploaded part of it; otherwise it was uploaded
-            // elsewhere together with its video.
+            // Same rule as ServerCopies.isSettled; the query already leaves out
+            // Live Photos whose video is known to be missing.
             let settled = Set(candidates.lazy
                 .filter { foundIds.contains($0.assetId) }
                 .filter { !livePhotoIds.contains($0.assetId) || !$0.hasUploadReceipt }
@@ -1100,8 +1099,7 @@ final class BackgroundUploadExtensionCore {
         }
 
         let inflightKeys = database.getInflightJobKeys()
-        let fullyOnServer = database.getAllAssetsOnServer()
-        let partial = database.getPartialServerCopyAssets()
+        let serverCopies = database.getServerCopies()
         let fetchResult = PHAsset.fetchAssets(
             withLocalIdentifiers: assetIds, options: .includingAllBurstAssets()
         )
@@ -1128,13 +1126,11 @@ final class BackgroundUploadExtensionCore {
                 return
             }
 
-            // The still's receipt marks the asset on server, but its paired video
-            // is a separate job that may still fail; keep checking the video. A Live
-            // Photo without any YAIIU receipt was uploaded elsewhere with its video.
             let isLivePhoto = asset.mediaSubtypes.contains(.photoLive)
-            let stillOnServer = fullyOnServer.contains(asset.localIdentifier)
-            if stillOnServer
-                && (!isLivePhoto || !self.database.isAnyResourceUploaded(assetId: asset.localIdentifier)) {
+            if serverCopies.isSettled(
+                asset.localIdentifier, isLivePhoto: isLivePhoto,
+                hasUploadReceipt: self.database.isAnyResourceUploaded(assetId: asset.localIdentifier)
+            ) {
                 self.database.removeQueuedAsset(asset.localIdentifier)
                 return
             }
@@ -1154,11 +1150,10 @@ final class BackgroundUploadExtensionCore {
                     continue
                 }
 
-                let copyOnServer = type == "raw"
-                    ? partial.rawConfirmed.contains(asset.localIdentifier)
-                    : (stillOnServer && type != "video")
-                        || partial.primaryConfirmed.contains(asset.localIdentifier)
-                if copyOnServer {
+                if serverCopies.contains(
+                    type, of: asset.localIdentifier, isLivePhoto: isLivePhoto,
+                    hasUploadReceipt: self.database.isAnyResourceUploaded(assetId: asset.localIdentifier)
+                ) {
                     continue
                 }
 
@@ -1211,8 +1206,7 @@ final class BackgroundUploadExtensionCore {
     }
 
     private func fetchPendingResources(limit: Int) -> DiscoveryResult {
-        let skip = database.getAllAssetsOnServer()
-        let partial = database.getPartialServerCopyAssets()
+        let serverCopies = database.getServerCopies()
         let inflightKeys = database.getInflightJobKeys()
 
         let opts = PHFetchOptions.includingAllBurstAssets()
@@ -1240,6 +1234,7 @@ final class BackgroundUploadExtensionCore {
                 self.logDebug("Discovery progress: scanned \(scanned), found \(pending.count) pending")
             }
             let resources = PHAssetResource.assetResources(for: asset)
+            let isLivePhoto = asset.mediaSubtypes.contains(.photoLive)
             var assetPending = [PHAssetResource]()
             for r in resources where self.shouldUpload(r) {
                 let type = self.resourceTypeString(for: r)
@@ -1248,10 +1243,10 @@ final class BackgroundUploadExtensionCore {
                 // Partially-synced assets (e.g. primary confirmed by checksum, raw
                 // never uploaded): filter each copy by its own server state so the
                 // missing copy is (re)scheduled without reuploading the confirmed one.
-                let copyOnServer = type == "raw"
-                    ? partial.rawConfirmed.contains(asset.localIdentifier)
-                    : partial.primaryConfirmed.contains(asset.localIdentifier)
-                if copyOnServer { continue }
+                if serverCopies.contains(
+                    type, of: asset.localIdentifier, isLivePhoto: isLivePhoto,
+                    hasUploadReceipt: self.database.isAnyResourceUploaded(assetId: asset.localIdentifier)
+                ) { continue }
                 if !self.database.isResourceUploaded(
                     assetId: asset.localIdentifier,
                     resourceType: type
@@ -1269,7 +1264,8 @@ final class BackgroundUploadExtensionCore {
                     stop.pointee = true
                     return
                 }
-                guard !skip.contains(asset.localIdentifier) else { return }
+                guard !serverCopies.complete.contains(asset.localIdentifier)
+                    || serverCopies.livePhotosWithoutVideo.contains(asset.localIdentifier) else { return }
                 collect(asset)
             }
         }

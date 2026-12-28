@@ -29,6 +29,7 @@ protocol ServerAssetSyncAPI {
         onBatch: (AssetMetadataChanges) throws -> Void
     ) async throws -> SyncStreamSummary
     func sendSyncAck(acks: [String], serverURL: String, apiKey: String) async throws
+    func forgetAssetCheckpoint(serverURL: String, apiKey: String) async throws
 }
 
 protocol ServerAssetSyncStore {
@@ -41,7 +42,7 @@ protocol ServerAssetSyncStore {
     func deleteServerAssets(_ immichIds: [String], retainingMetadata: Bool) -> Bool
     func applyMetadataChanges(_ changes: AssetMetadataChanges) -> Bool
     func pendingSourceChecksums(for immichIds: [String]) -> [String]
-    func saveSyncMetadata(lastSyncTime: Date, syncType: String, userId: String, serverURL: String, totalAssets: Int, lastAck: String?) -> Bool
+    func saveSyncMetadata(lastSyncTime: Date, syncType: String, userId: String, serverURL: String, totalAssets: Int, lastAck: String?, hasLivePhotoVideos: Bool) -> Bool
     func getServerAssetsCacheCount() -> Int
     func backfillImmichIdsFromServerCache() -> Int
 }
@@ -192,7 +193,10 @@ class ServerAssetSyncService {
                 if result.upsertedCount > 0 || result.backfilledCount > 0 {
                     Task { await AlbumSyncService.shared.syncIfEnabled() }
                 }
-                Task { await LivePhotoLinkService.shared.linkPendingPairs(serverURL: serverURL, apiKey: apiKey) }
+                Task {
+                    await LivePhotoLinkService.shared.linkPendingPairs(serverURL: serverURL, apiKey: apiKey)
+                    await LivePhotoLinkService.shared.queueMissingVideos()
+                }
             }
         }
     }
@@ -261,6 +265,17 @@ class ServerAssetSyncService {
             }
         }
 
+        var hasLivePhotoVideos = true
+        if syncType == "delta", syncMetadata?.hasLivePhotoVideos == false {
+            do {
+                try await apiService.forgetAssetCheckpoint(serverURL: serverURL, apiKey: apiKey)
+                logInfo("Receiving every server asset once more to learn which Live Photos have their video", category: .sync)
+            } catch {
+                hasLivePhotoVideos = false
+                logWarning("Could not request every server asset again; the next sync retries it: \(error.localizedDescription)", category: .sync)
+            }
+        }
+
         var fetchedCount = 0
         var upsertedCount = 0
         var deletedCount = 0
@@ -317,7 +332,8 @@ class ServerAssetSyncService {
             userId: userId,
             serverURL: normalizedServerURL,
             totalAssets: dbManager.getServerAssetsCacheCount(),
-            lastAck: newAck ?? lastAck
+            lastAck: newAck ?? lastAck,
+            hasLivePhotoVideos: hasLivePhotoVideos
         ) else {
             throw SyncError.syncFailed(reason: "Failed to persist sync metadata")
         }
@@ -409,7 +425,7 @@ class ServerAssetSyncService {
             let existing = isDelta ? dbManager.getServerAssetByImmichId(asset.id) : nil
             // iCloud IDs and source checksums come from the metadata stream (this
             // sync's, or one staged earlier); the upsert's COALESCE keeps cached values.
-            let record = ServerAssetRecord(
+            var record = ServerAssetRecord(
                 immichId: asset.id,
                 checksum: serverChecksum,
                 sourceChecksum: existing?.sourceChecksum,
@@ -419,6 +435,7 @@ class ServerAssetSyncService {
                 iCloudId: nil,
                 ownerId: asset.ownerId
             )
+            record.livePhotoVideoId = asset.livePhotoVideoId
             if isDelta, existing?.checksum != record.checksum {
                 addChecksums(existing)
                 addChecksums(record)

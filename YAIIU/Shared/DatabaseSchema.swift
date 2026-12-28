@@ -6,7 +6,7 @@ import SQLite3
 /// that only launches the extension still reaches the current schema.
 /// Migration steps are append-only.
 enum DatabaseSchema {
-    static let version = 19
+    static let version = 20
 
     /// SQL for the iCloud GUID in `icloud_id`: the text after its last colon,
     /// as in `ICloudChecksumReuse.cloudGuid(of:)`. idx_server_cache_icloud_guid
@@ -69,6 +69,7 @@ enum DatabaseSchema {
             if currentVersion < 17 { migrateToV17() }
             if currentVersion < 18 { migrateToV18() }
             if currentVersion < 19 { migrateToV19() }
+            if currentVersion < 20 { migrateToV20() }
 
             guard hasSchemaColumnsForCurrentVersion() else {
                 log(.error, "Database migration incomplete; retaining schema version \(currentVersion)")
@@ -380,10 +381,21 @@ enum DatabaseSchema {
             execute(DatabaseSchema.createICloudGuidIndex)
         }
 
+        /// Version 20: whether a Live Photo's video reached the server. Assets
+        /// cached before this version do not say, so has_live_photo_videos stays
+        /// 0 until the next sync has received every asset again.
+        private func migrateToV20() {
+            log(.info, "Migrating database to version 20: tracking Live Photo videos on the server")
+            addColumnIfMissing("server_assets_cache", "live_photo_video_id", "TEXT")
+            addColumnIfMissing("sync_metadata", "has_live_photo_videos", "INTEGER NOT NULL DEFAULT 0")
+            addColumnIfMissing("hash_cache", "live_video_missing", "INTEGER NOT NULL DEFAULT 0")
+        }
+
         private func hasSchemaColumnsForCurrentVersion() -> Bool {
-            ["last_ack", "server_url"].allSatisfy(tableColumns("sync_metadata").contains)
-                && ["source_checksum", "adjustment_version"].allSatisfy(tableColumns("server_assets_cache").contains)
-                && tableColumns("hash_cache").contains("asset_adjustment_version")
+            ["last_ack", "server_url", "has_live_photo_videos"].allSatisfy(tableColumns("sync_metadata").contains)
+                && ["source_checksum", "adjustment_version", "live_photo_video_id"]
+                    .allSatisfy(tableColumns("server_assets_cache").contains)
+                && ["asset_adjustment_version", "live_video_missing"].allSatisfy(tableColumns("hash_cache").contains)
                 && tableColumns("uploaded_assets").contains("asset_adjustment_version")
                 && ["asset_id", "is_hidden", "is_burst_frame"].allSatisfy(tableColumns("local_photo_assets").contains)
                 && ["id", "is_ready"].allSatisfy(tableColumns("local_photo_inventory_state").contains)
