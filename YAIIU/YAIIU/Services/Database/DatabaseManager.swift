@@ -108,11 +108,12 @@ final class DatabaseManager {
         )
     }
     
-    func saveMultiResourceHashCaches(
-        _ entries: [HashCacheRepository.MultiResourceHashEntry],
-        verifiedOnServer: Bool = false
-    ) {
-        hashRepo.saveMultiResourceHashCaches(entries, verifiedOnServer: verifiedOnServer)
+    func saveServerVerifiedHashes(_ entries: [HashCacheRepository.MultiResourceHashEntry]) {
+        hashRepo.saveServerVerifiedHashes(entries)
+    }
+
+    func hasUncheckedHashes() -> Bool {
+        hashRepo.hasUncheckedHashes()
     }
 
     @discardableResult
@@ -443,24 +444,12 @@ final class DatabaseManager {
         serverRepo.getSyncMetadata()
     }
     
-    func getServerAssetByICloudId(_ iCloudId: String) -> ServerAssetRecord? {
-        serverRepo.getServerAssetByICloudId(iCloudId)
-    }
-    
-    func getChecksumByICloudId(_ iCloudId: String) -> String? {
-        serverRepo.getChecksumByICloudId(iCloudId)
-    }
-    
-    func serverChecksums(forICloudIds iCloudIds: [String], ownerId: String) -> [VersionedServerChecksum] {
-        serverRepo.serverChecksums(forICloudIds: iCloudIds, ownerId: ownerId)
+    func serverChecksums(forICloudGuids guids: [String], ownerId: String) -> [VersionedServerChecksum] {
+        serverRepo.serverChecksums(forICloudGuids: guids, ownerId: ownerId)
     }
 
     func serverChecksums(forFilenames filenames: [String], ownerId: String) -> [VersionedServerChecksum] {
         serverRepo.serverChecksums(forFilenames: filenames, ownerId: ownerId)
-    }
-
-    func serverChecksums(forICloudGuids guids: Set<String>, ownerId: String) -> [VersionedServerChecksum] {
-        serverRepo.serverChecksums(forICloudGuids: guids, ownerId: ownerId)
     }
     
     // MARK: - Favorite Sync Management

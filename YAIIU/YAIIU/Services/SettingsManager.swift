@@ -149,6 +149,9 @@ class SettingsManager: ObservableObject {
         }
 
         saveSettings()
+        // Before the extension can see the login: iOS keeps it enabled across
+        // a reinstall, so it can run right away.
+        SharedSettings.shared.initialServerMatch.require()
         syncToSharedSettings()
         scheduleAlbumSyncIfEnabled()
     }

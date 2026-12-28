@@ -591,106 +591,17 @@ final class ServerAssetRepository {
     }
 
     
-    /// Find a server asset by its iCloud ID.
-    /// Used to check if another device has already uploaded a photo with the same iCloud ID.
-    func getServerAssetByICloudId(_ iCloudId: String) -> ServerAssetRecord? {
-        var asset: ServerAssetRecord?
-        
-        connection.dbQueue.sync { [weak self] in
-            guard let self = self else { return }
-            
-            let sql = "SELECT immich_id, checksum, source_checksum, original_filename, asset_type, updated_at, icloud_id, owner_id FROM server_assets_cache WHERE icloud_id = ? LIMIT 1;"
-            var statement: OpaquePointer?
-
-            if sqlite3_prepare_v2(self.connection.db, sql, -1, &statement, nil) == SQLITE_OK {
-                sqlite3_bind_text(statement, 1, (iCloudId as NSString).utf8String, -1, nil)
-
-                if sqlite3_step(statement) == SQLITE_ROW {
-                    asset = ServerAssetRecord(
-                        immichId: String(cString: sqlite3_column_text(statement, 0)),
-                        checksum: String(cString: sqlite3_column_text(statement, 1)),
-                        sourceChecksum: sqlite3_column_text(statement, 2).map { String(cString: $0) },
-                        originalFilename: sqlite3_column_text(statement, 3).map { String(cString: $0) },
-                        assetType: sqlite3_column_text(statement, 4).map { String(cString: $0) },
-                        updatedAt: sqlite3_column_text(statement, 5).map { String(cString: $0) },
-                        iCloudId: sqlite3_column_text(statement, 6).map { String(cString: $0) },
-                        ownerId: sqlite3_column_text(statement, 7).map { String(cString: $0) }
-                    )
-                }
-            }
-            sqlite3_finalize(statement)
-        }
-        
-        return asset
-    }
-    
-    /// Check if an asset with the given iCloud ID exists on the server.
-    /// Returns the checksum if found, nil otherwise.
-    func getChecksumByICloudId(_ iCloudId: String) -> String? {
-        var checksum: String?
-        
-        connection.dbQueue.sync { [weak self] in
-            guard let self = self else { return }
-            
-            let sql = "SELECT COALESCE(source_checksum, checksum) FROM server_assets_cache WHERE icloud_id = ? LIMIT 1;"
-            var statement: OpaquePointer?
-            
-            if sqlite3_prepare_v2(self.connection.db, sql, -1, &statement, nil) == SQLITE_OK {
-                sqlite3_bind_text(statement, 1, (iCloudId as NSString).utf8String, -1, nil)
-                
-                if sqlite3_step(statement) == SQLITE_ROW {
-                    checksum = String(cString: sqlite3_column_text(statement, 0))
-                }
-            }
-            sqlite3_finalize(statement)
-        }
-        
-        return checksum
-    }
-    
-    /// Server assets owned by `ownerId` with one of these iCloud IDs, with the
-    /// PhotoKit adjustment version their bytes were uploaded from when known.
-    func serverChecksums(forICloudIds iCloudIds: [String], ownerId: String) -> [VersionedServerChecksum] {
-        serverChecksums(where: "icloud_id", in: iCloudIds, ownerId: ownerId)
+    /// Server assets owned by `ownerId` whose iCloud ID names one of these
+    /// iCloud GUIDs under any device's prefix, with the PhotoKit adjustment
+    /// version their bytes were uploaded from when known.
+    func serverChecksums(forICloudGuids guids: [String], ownerId: String) -> [VersionedServerChecksum] {
+        serverChecksums(where: DatabaseSchema.iCloudGuid, in: guids, ownerId: ownerId)
     }
 
     /// Server assets owned by `ownerId` with one of these original filenames,
     /// compared case-insensitively.
     func serverChecksums(forFilenames filenames: [String], ownerId: String) -> [VersionedServerChecksum] {
         serverChecksums(where: "original_filename COLLATE NOCASE", in: filenames, ownerId: ownerId)
-    }
-
-    /// Server assets owned by `ownerId` whose iCloud ID names one of these
-    /// iCloud GUIDs under any library-local prefix. The GUID is not indexed,
-    /// so this scans; it only serves the few IDs the exact lookup missed.
-    func serverChecksums(forICloudGuids guids: Set<String>, ownerId: String) -> [VersionedServerChecksum] {
-        guard !guids.isEmpty else { return [] }
-        connection.ensureInitialized()
-        var results: [VersionedServerChecksum] = []
-        connection.dbQueue.sync { [weak self] in
-            guard let self else { return }
-            let sql = """
-            SELECT icloud_id, adjustment_version, asset_type, COALESCE(source_checksum, checksum),
-                   original_filename, updated_at
-            FROM server_assets_cache
-            WHERE icloud_id IS NOT NULL AND owner_id = ?;
-            """
-            var statement: OpaquePointer?
-            defer { sqlite3_finalize(statement) }
-            guard sqlite3_prepare_v2(self.connection.db, sql, -1, &statement, nil) == SQLITE_OK else {
-                logError("Failed to prepare iCloud GUID checksum lookup: \(self.connection.lastErrorMessage)", category: .database)
-                return
-            }
-            sqlite3_bind_text(statement, 1, (ownerId as NSString).utf8String, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
-            while sqlite3_step(statement) == SQLITE_ROW {
-                guard let iCloudId = sqlite3_column_text(statement, 0),
-                      let guid = ICloudChecksumReuse.cloudGuid(of: String(cString: iCloudId)),
-                      guids.contains(guid),
-                      let row = Self.checksumRow(statement) else { continue }
-                results.append(row)
-            }
-        }
-        return results
     }
 
     /// Reads a row selected as icloud_id, adjustment_version, asset_type,
@@ -803,6 +714,9 @@ final class ServerAssetRepository {
             }
 
             let statements = [
+                // Keeping this index up to date during the full sync that follows
+                // rewrites most of it per batch; saveSyncMetadata rebuilds it once.
+                "DROP INDEX IF EXISTS idx_server_cache_icloud_guid;",
                 "DELETE FROM server_assets_cache;",
                 "DELETE FROM server_asset_metadata_pending;",
                 "DELETE FROM sync_metadata;",
@@ -835,6 +749,12 @@ final class ServerAssetRepository {
     ) -> Bool {
         connection.dbQueue.sync { [weak self] in
             guard let self = self else { return false }
+
+            // Before the metadata marks the cache complete: a crash in between
+            // then repeats the full sync instead of leaving it unindexed.
+            if sqlite3_exec(self.connection.db, DatabaseSchema.createICloudGuidIndex, nil, nil, nil) != SQLITE_OK {
+                logWarning("Could not index iCloud GUIDs, lookups will be slow: \(self.connection.lastErrorMessage)", category: .database)
+            }
 
             let sql = """
             INSERT OR REPLACE INTO sync_metadata

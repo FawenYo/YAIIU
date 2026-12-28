@@ -72,14 +72,13 @@ final class HashCacheRepository {
         adjustmentVersion: String?
     )
 
-    /// One commit for the whole batch: per-row commits cost an fsync each,
-    /// which dominates when reusing server checksums for a large library.
-    /// `verifiedOnServer` records hashes copied from server assets as already
-    /// checked; the caller must hold ServerAssetVerificationGate across the
-    /// cache read that produced them and this write.
-    func saveMultiResourceHashCaches(_ entries: [MultiResourceHashEntry], verifiedOnServer: Bool = false) {
+    /// Records hashes copied from server assets as already checked; the caller
+    /// must hold ServerAssetVerificationGate across the cache read that
+    /// produced them and this write. One commit for the whole batch: per-row
+    /// commits cost an fsync each, which dominates for a large library.
+    func saveServerVerifiedHashes(_ entries: [MultiResourceHashEntry]) {
         guard !entries.isEmpty else { return }
-        let checkedAt = verifiedOnServer ? Date().timeIntervalSince1970 : nil
+        let checkedAt = Date().timeIntervalSince1970
         connection.dbQueue.sync {
             let inTransaction = connection.beginTransaction()
             for entry in entries {
@@ -1388,6 +1387,21 @@ final class HashCacheRepository {
             }
             logInfo("Hash checks requeued for undelivered metadata: assets=\(unique.count)", category: .hash)
             return true
+        }
+    }
+
+    /// Whether a cached hash was not compared with the current server yet.
+    func hasUncheckedHashes() -> Bool {
+        connection.ensureInitialized()
+        return connection.dbQueue.sync {
+            var statement: OpaquePointer?
+            defer { sqlite3_finalize(statement) }
+            let sql = "SELECT 1 FROM hash_cache WHERE checked_at IS NULL LIMIT 1;"
+            guard sqlite3_prepare_v2(connection.db, sql, -1, &statement, nil) == SQLITE_OK else {
+                logError("Could not look for unchecked hashes: \(connection.lastErrorMessage)", category: .database)
+                return true
+            }
+            return sqlite3_step(statement) != SQLITE_DONE
         }
     }
 

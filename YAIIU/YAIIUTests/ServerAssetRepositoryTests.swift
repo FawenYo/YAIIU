@@ -434,7 +434,7 @@ final class ServerAssetRepositoryTests: XCTestCase {
         ]))
 
         XCTAssertEqual(
-            repository.serverChecksums(forICloudIds: ["cloud-1"], ownerId: "owner-1"),
+            repository.serverChecksums(forICloudGuids: ["cloud-1"], ownerId: "owner-1"),
             [VersionedServerChecksum(iCloudId: "cloud-1", adjustmentVersion: "adj:100", assetType: nil,
                                      originalFilename: nil, fileCreatedAt: nil, checksum: "c")]
         )
@@ -452,7 +452,7 @@ final class ServerAssetRepositoryTests: XCTestCase {
         XCTAssertTrue(repository.updateAdjustmentVersions(["rewritten": "adj:none", "partner": "adj:none"]))
 
         XCTAssertEqual(
-            repository.serverChecksums(forICloudIds: ["cloud-1"], ownerId: "owner-1").sorted { $0.checksum < $1.checksum },
+            repository.serverChecksums(forICloudGuids: ["cloud-1"], ownerId: "owner-1").sorted { $0.checksum < $1.checksum },
             [
                 VersionedServerChecksum(iCloudId: "cloud-1", adjustmentVersion: nil, assetType: "IMAGE",
                                         originalFilename: nil, fileCreatedAt: nil, checksum: "legacy"),
@@ -476,6 +476,71 @@ final class ServerAssetRepositoryTests: XCTestCase {
             repository.serverChecksums(forICloudGuids: ["GUID-1"], ownerId: "owner-1").map(\.checksum),
             ["same-sum"]
         )
+    }
+
+    /// Another phone sharing the library can rewrite only the JPEG's iCloud ID,
+    /// leaving the RAW under this phone's prefix.
+    func testPairSplitAcrossDevicePrefixesIsReused() {
+        XCTAssertTrue(repository.saveServerAssets([
+            ServerAssetRecord(immichId: "jpeg", checksum: "jpeg-sum", originalFilename: "IMG_0001.JPG",
+                              assetType: "IMAGE", iCloudId: "OTHER-PHONE:001:GUID-1", ownerId: "owner-1"),
+            ServerAssetRecord(immichId: "raw", checksum: "raw-sum", originalFilename: "IMG_0001.CR3",
+                              assetType: "IMAGE", iCloudId: "MY-PHONE:001:GUID-1", ownerId: "owner-1"),
+        ]))
+        XCTAssertTrue(repository.updateAdjustmentVersions(["jpeg": "adj:none", "raw": "adj:none"]))
+
+        XCTAssertEqual(
+            ICloudChecksumReuse.match(
+                iCloudId: "MY-PHONE:001:GUID-1",
+                adjustmentVersion: "adj:none",
+                isVideo: false,
+                candidates: repository.serverChecksums(forICloudGuids: ["GUID-1"], ownerId: "owner-1"),
+                localResources: { .pair(rawFilename: "IMG_0001.CR3") }
+            ),
+            .reused(ICloudChecksumReuse.Hashes(primary: "jpeg-sum", raw: "raw-sum"))
+        )
+    }
+
+    private func iCloudGuidLookupPlan(_ connection: SQLiteConnection) -> String {
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        let sql = """
+            EXPLAIN QUERY PLAN SELECT checksum FROM server_assets_cache
+            WHERE \(DatabaseSchema.iCloudGuid) IN ('a', 'b') AND owner_id = 'owner-1';
+            """
+        guard sqlite3_prepare_v2(connection.db, sql, -1, &statement, nil) == SQLITE_OK,
+              sqlite3_step(statement) == SQLITE_ROW else { return "" }
+        return String(cString: sqlite3_column_text(statement, 3))
+    }
+
+    func testICloudGuidLookupIsIndexedAfterAFullSync() {
+        XCTAssertTrue(repository.clearServerAssetsCache())
+        XCTAssertTrue(repository.saveServerAssets([record(checksum: "sum", iCloudId: "MY-PHONE:001:GUID-1")]))
+        XCTAssertTrue(repository.saveSyncMetadata(
+            lastSyncTime: Date(), syncType: "full", userId: "owner-1", serverURL: "https://immich.example", totalAssets: 1
+        ))
+
+        let plan = iCloudGuidLookupPlan(connection)
+        XCTAssertTrue(plan.contains("idx_server_cache_icloud_guid"), plan)
+        XCTAssertEqual(repository.serverChecksums(forICloudGuids: ["GUID-1"], ownerId: "owner-1").map(\.checksum), ["sum"])
+    }
+
+    func testICloudGuidLookupUsesItsIndexOnFreshAndUpgradedInstalls() {
+        XCTAssertTrue(iCloudGuidLookupPlan(connection).contains("idx_server_cache_icloud_guid"), iCloudGuidLookupPlan(connection))
+
+        execute("""
+            DROP INDEX idx_server_cache_icloud_guid;
+            CREATE INDEX idx_server_cache_owner_id ON server_assets_cache(owner_id);
+            CREATE INDEX idx_server_cache_icloud_id ON server_assets_cache(icloud_id);
+            PRAGMA user_version = 18;
+            """)
+        let upgraded = SQLiteConnection.testing(databasePath: databaseURL.path)
+        upgraded.ensureInitialized()
+        XCTAssertTrue(iCloudGuidLookupPlan(upgraded).contains("idx_server_cache_icloud_guid"), iCloudGuidLookupPlan(upgraded))
+        XCTAssertEqual(sqlCount("""
+            SELECT COUNT(*) FROM sqlite_master
+            WHERE name IN ('idx_server_cache_owner_id', 'idx_server_cache_icloud_id');
+            """), 0)
     }
 
     func testServerChecksumsByFilenameIgnoreCaseAndCarryCaptureTime() {
@@ -540,6 +605,48 @@ final class ServerAssetRepositoryTests: XCTestCase {
         let byReceipt = candidates.first { $0.assetId == "receipt-asset" }
         XCTAssertNil(byReceipt?.verifiedAdjustmentVersion)
         XCTAssertEqual(byReceipt?.needsAdjustmentTimePublish, false)
+    }
+
+    func testOnlyANewDestinationClearsServerFlagsAndNeedsANewMatch() throws {
+        let suite = "ServerAssetRepositoryTests.\(UUID().uuidString)"
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let match = InitialServerMatch(preferences: preferences)
+        let background = BackgroundUploadDatabase(testingDatabasePath: databaseURL.path)
+        hashRepository.saveServerVerifiedHashes([("matched", "sha", nil, nil, "adj:none")])
+        XCTAssertFalse(hashRepository.hasUncheckedHashes())
+
+        // Enabling background upload for the first time keeps what the app verified.
+        XCTAssertTrue(try background.ensureDestinationIdentity("login-1", initialServerMatch: match))
+        XCTAssertFalse(try background.ensureDestinationIdentity("login-1", initialServerMatch: match))
+        XCTAssertTrue(background.isMatchedOnServer(assetId: "matched"))
+        XCTAssertFalse(match.blocksNewUploads())
+
+        XCTAssertTrue(try background.ensureDestinationIdentity("login-2", initialServerMatch: match))
+        XCTAssertFalse(background.isMatchedOnServer(assetId: "matched"))
+        XCTAssertTrue(hashRepository.hasUncheckedHashes())
+        XCTAssertTrue(match.blocksNewUploads())
+    }
+
+    /// Decides which queued jobs are cancelled, so a wrong answer loses a backup.
+    func testMatchedOnServerNeedsEveryPartAndNoUploadFromThisDevice() {
+        let background = BackgroundUploadDatabase(testingDatabasePath: databaseURL.path)
+        execute("""
+            INSERT INTO hash_cache
+              (asset_id, sha1_hash, calculated_at, checked_at, is_on_server, raw_hash, has_raw, raw_on_server)
+            VALUES ('single', 'a', 0, 1, 1, NULL, 0, 0),
+                   ('pair', 'b', 0, 1, 1, 'b-raw', 1, 1),
+                   ('raw-missing', 'c', 0, 1, 1, 'c-raw', 1, 0),
+                   ('unchecked', 'd', 0, NULL, 0, NULL, 0, 0),
+                   ('jpeg-uploaded-here', 'e', 0, 1, 1, NULL, 0, 0);
+            INSERT INTO uploaded_assets (asset_id, resource_type, filename, immich_id, uploaded_at)
+            VALUES ('jpeg-uploaded-here', 'jpeg', 'e.jpg', 'remote', 1);
+            """)
+        XCTAssertEqual(
+            ["single", "pair", "raw-missing", "unchecked", "jpeg-uploaded-here", "never-hashed"]
+                .filter(background.isMatchedOnServer(assetId:)),
+            ["single", "pair"]
+        )
     }
 
     func testMetadataRetryInvalidatesOnlyRequestedLocalHashes() async {
@@ -997,16 +1104,17 @@ final class ServerAssetRepositoryTests: XCTestCase {
     }
 
     func testVerifiedReusedHashesSkipServerCheckAndMarkBothResourcesOnServer() async {
-        hashRepository.saveMultiResourceHashCaches([
+        hashRepository.saveServerVerifiedHashes([
             ("reused-pair", "primary-1", "raw-1", nil, "adj:none"),
             ("reused-single", "primary-2", nil, nil, "adj:none"),
-        ], verifiedOnServer: true)
-        hashRepository.saveMultiResourceHashCaches([
-            ("guid-match", "primary-3", "raw-3", nil, "adj:none"),
         ])
+        hashRepository.saveMultiResourceHashCache(
+            localIdentifier: "hashed-pair", primaryHash: "primary-3", rawHash: "raw-3",
+            hasRAW: true, modificationDate: nil, adjustmentVersion: "adj:none"
+        )
 
         let unchecked = await uncheckedHashIds()
-        XCTAssertEqual(unchecked, ["guid-match"])
+        XCTAssertEqual(unchecked, ["hashed-pair"])
 
         let flags = connection.dbQueue.sync { () -> [String: [Int32]] in
             var statement: OpaquePointer?
@@ -1028,7 +1136,7 @@ final class ServerAssetRepositoryTests: XCTestCase {
         }
         XCTAssertEqual(flags["reused-pair"], [1, 1, 1])
         XCTAssertEqual(flags["reused-single"], [1, 0, 0])
-        XCTAssertEqual(flags["guid-match"], [0, 0, 1])
+        XCTAssertEqual(flags["hashed-pair"], [0, 0, 1])
     }
 
     private func uncheckedHashIds() async -> [String] {

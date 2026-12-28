@@ -150,6 +150,52 @@ final class BackgroundUploadPolicyTests: XCTestCase {
 
 }
 
+final class InitialServerMatchTests: XCTestCase {
+    private let suite = "InitialServerMatchTests.\(UUID().uuidString)"
+    private var preferences: UserDefaults!
+    private let login = Date(timeIntervalSince1970: 1_800_000_000)
+
+    override func setUp() {
+        super.setUp()
+        preferences = UserDefaults(suiteName: suite)
+    }
+
+    override func tearDown() {
+        preferences.removePersistentDomain(forName: suite)
+        super.tearDown()
+    }
+
+    func testExtensionWaitsUntilTheAppComparedTheLibrary() {
+        let app = InitialServerMatch(preferences: preferences)
+        let uploadExtension = InitialServerMatch(preferences: preferences)
+        app.require(at: login)
+        XCTAssertTrue(uploadExtension.blocksNewUploads(at: login.addingTimeInterval(60)))
+        app.complete(startedAt: login.addingTimeInterval(30))
+        XCTAssertFalse(uploadExtension.blocksNewUploads(at: login.addingTimeInterval(61)))
+    }
+
+    /// Installs that were already logged in before this version must keep uploading.
+    func testNothingWaitsWithoutANewLogin() {
+        XCTAssertFalse(InitialServerMatch(preferences: preferences).blocksNewUploads(at: login))
+        XCTAssertFalse(InitialServerMatch(preferences: nil).blocksNewUploads(at: login))
+    }
+
+    func testBackupStartsAnywayWhenTheAppIsNotOpenedAgain() {
+        let match = InitialServerMatch(preferences: preferences)
+        match.require(at: login)
+        XCTAssertTrue(match.blocksNewUploads(at: login.addingTimeInterval(InitialServerMatch.waitLimit - 1)))
+        XCTAssertFalse(match.blocksNewUploads(at: login.addingTimeInterval(InitialServerMatch.waitLimit)))
+        XCTAssertFalse(match.blocksNewUploads(at: login.addingTimeInterval(-3600)), "clock set back")
+    }
+
+    func testComparisonStartedBeforeTheFlagsWereClearedDoesNotCount() {
+        let match = InitialServerMatch(preferences: preferences)
+        match.require(at: login)
+        match.complete(startedAt: login.addingTimeInterval(-1))
+        XCTAssertTrue(match.blocksNewUploads(at: login.addingTimeInterval(1)))
+    }
+}
+
 final class BackgroundUploadCreationRecoveryTests: XCTestCase {
     private var suites = [String]()
 

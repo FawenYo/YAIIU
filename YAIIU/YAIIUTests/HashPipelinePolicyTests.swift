@@ -774,10 +774,11 @@ final class ICloudChecksumReuseTests: XCTestCase {
         _ candidates: [VersionedServerChecksum]
     ) -> ICloudChecksumReuse.Match? {
         ICloudChecksumReuse.match(
+            iCloudId: "cloud",
             adjustmentVersion: version,
             isVideo: isVideo,
             candidates: candidates,
-            resourceFilenames: { .init(primary: "IMG_0001.JPG", raw: rawFilename) }
+            localResources: { rawFilename.map { .pair(rawFilename: $0) } ?? .single }
         )
     }
 
@@ -826,6 +827,22 @@ final class ICloudChecksumReuseTests: XCTestCase {
             .reused(ICloudChecksumReuse.Hashes(primary: "jpeg", raw: "raw"))
         )
         XCTAssertNil(match("adj:100", rawFilename: "IMG_0001.CR3", pair))
+    }
+
+    func testRAWPairAcceptsEveryNameAnEditWasUploadedUnder() {
+        let raw = candidate("adj:100", "IMAGE", "raw", filename: "IMG_0001.CR3")
+        for name in ["IMG_0001.JPG", "IMG_0001.jpeg", "FullSizeRender.jpeg"] {
+            XCTAssertEqual(
+                match("adj:100", rawFilename: "IMG_0001.CR3", [candidate("adj:100", "IMAGE", "render", filename: name), raw]),
+                .reused(ICloudChecksumReuse.Hashes(primary: "render", raw: "raw")),
+                name
+            )
+        }
+        // A second RAW must not stand in for a primary that was never uploaded.
+        XCTAssertNil(match("adj:100", rawFilename: "IMG_0001.CR3", [
+            raw, candidate("adj:100", "IMAGE", "other-raw", filename: "IMG_0001 2.cr3"),
+        ]))
+        XCTAssertNil(match("adj:100", rawFilename: "IMG_0001.CR3", [raw]))
     }
 
     func testRAWWithoutICloudIdIsResolvedFromPrimaryCaptureTime() {
@@ -881,6 +898,36 @@ final class ICloudChecksumReuseTests: XCTestCase {
         )
     }
 
+    /// Devices sharing a library can upload different bytes for one version.
+    func testOwnUploadDecidesBetweenDevicesSharingALibrary() {
+        let otherDevice = candidate("adj:none", "IMAGE", "theirs", filename: "IMG_0001.JPG", iCloudId: "other-prefix:001:guid")
+        let ownDevice = candidate("adj:none", "IMAGE", "mine", filename: "IMG_0001.JPG")
+        XCTAssertEqual(reuse("adj:none", [otherDevice, ownDevice]), "mine")
+        XCTAssertEqual(reuse("adj:none", [otherDevice]), "theirs")
+        XCTAssertNil(reuse("adj:none", [
+            otherDevice,
+            candidate("adj:none", "IMAGE", "third", filename: "IMG_0001.JPG", iCloudId: "third-prefix:001:guid"),
+        ]))
+        XCTAssertEqual(
+            match("adj:none", rawFilename: "IMG_0001.CR3", [
+                otherDevice, ownDevice,
+                candidate("adj:none", "IMAGE", "raw", filename: "IMG_0001.CR3", iCloudId: "other-prefix:001:guid"),
+            ]),
+            .reused(ICloudChecksumReuse.Hashes(primary: "mine", raw: "raw"))
+        )
+    }
+
+    func testMetadataUpdateKeepsAnotherDevicesIDForTheSameICloudAsset() {
+        let local = "MY-PHONE:001:GUID-1"
+        XCTAssertEqual(ICloudChecksumReuse.publishedICloudId(local: local, server: nil), local)
+        XCTAssertEqual(
+            ICloudChecksumReuse.publishedICloudId(local: local, server: "OTHER-PHONE:001:GUID-1"),
+            "OTHER-PHONE:001:GUID-1"
+        )
+        XCTAssertEqual(ICloudChecksumReuse.publishedICloudId(local: local, server: "MY-PHONE:001:GUID-2"), local)
+        XCTAssertEqual(ICloudChecksumReuse.publishedICloudId(local: local, server: "MY-PHONE:001:"), local)
+    }
+
     func testRAWPairDeclinesWhenAHalfIsAmbiguous() {
         XCTAssertNil(match("adj:none", rawFilename: "IMG_0001.CR3", [
             candidate("adj:none", "IMAGE", "jpeg", filename: "IMG_0001.JPG"),
@@ -896,10 +943,11 @@ final class ICloudChecksumReuseTests: XCTestCase {
     func testSkipsResourceListingWithoutVersionMatch() {
         var listed = false
         let result = ICloudChecksumReuse.match(
+            iCloudId: "cloud",
             adjustmentVersion: "adj:200",
             isVideo: false,
             candidates: [candidate("adj:100", "IMAGE", "a")],
-            resourceFilenames: { listed = true; return .init(primary: "IMG_0001.JPG", raw: nil) }
+            localResources: { listed = true; return .single }
         )
         XCTAssertNil(result)
         XCTAssertFalse(listed)

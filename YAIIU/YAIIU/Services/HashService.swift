@@ -131,9 +131,9 @@ enum ICloudChecksumReuse {
         let raw: String?
     }
 
-    struct ResourceFilenames {
-        let primary: String
-        let raw: String?
+    enum LocalResources {
+        case single
+        case pair(rawFilename: String)
     }
 
     enum Match: Equatable {
@@ -143,33 +143,38 @@ enum ICloudChecksumReuse {
         case needsRAWCompanion(primary: String, fileCreatedAt: String, rawFilename: String)
     }
 
-    /// `resourceFilenames` lists PhotoKit resources, the expensive step, so it
+    /// `localResources` lists PhotoKit resources, the expensive step, so it
     /// runs only after the server holds a candidate at this exact version;
     /// nil means the asset has no plannable resources.
     static func match(
+        iCloudId: String,
         adjustmentVersion: String,
         isVideo: Bool,
         candidates: [VersionedServerChecksum],
-        resourceFilenames: () -> ResourceFilenames?
+        localResources: () -> LocalResources?
     ) -> Match? {
         // A Live Photo's paired video shares the still's iCloud ID.
         let expectedType = isVideo ? "VIDEO" : "IMAGE"
         let versioned = candidates.filter { $0.adjustmentVersion == adjustmentVersion && $0.assetType == expectedType }
-        guard !versioned.isEmpty, let filenames = resourceFilenames() else { return nil }
+        guard !versioned.isEmpty, let resources = localResources() else { return nil }
 
-        guard let rawFilename = filenames.raw else {
-            let checksums = Set(versioned.map(\.checksum))
-            return checksums.count == 1 ? checksums.first.map { .reused(Hashes(primary: $0, raw: nil)) } : nil
+        guard case let .pair(rawFilename) = resources else {
+            return uniqueChecksum(in: versioned, iCloudId: iCloudId).map { .reused(Hashes(primary: $0, raw: nil)) }
         }
         // The hash cache needs both halves of a JPEG+RAW pair. Both are IMAGE
-        // assets sharing one iCloud ID, so only their filenames tell them apart.
-        let primaries = versioned.filter { named($0, filenames.primary) }
-        let primaryChecksums = Set(primaries.map(\.checksum))
-        guard primaryChecksums.count == 1, let primary = primaryChecksums.first else { return nil }
-        if let raw = uniqueChecksum(in: versioned, filename: rawFilename) {
+        // assets of one iCloud asset, so only the RAW's filename tells them
+        // apart. The primary's name is not compared: an edit's render has been
+        // uploaded as IMG_0001.JPG, IMG_0001.jpeg and FullSizeRender.jpeg.
+        let rawExtension = (rawFilename as NSString).pathExtension
+        let primaries = versioned.filter {
+            (($0.originalFilename ?? "") as NSString).pathExtension
+                .caseInsensitiveCompare(rawExtension) != .orderedSame
+        }
+        guard let primary = uniqueChecksum(in: primaries, iCloudId: iCloudId) else { return nil }
+        if let raw = uniqueChecksum(in: versioned.filter({ named($0, rawFilename) }), iCloudId: iCloudId) {
             return .reused(Hashes(primary: primary, raw: raw))
         }
-        let captureTimes = Set(primaries.map(\.fileCreatedAt))
+        let captureTimes = Set(primaries.lazy.filter { $0.checksum == primary }.map(\.fileCreatedAt))
         guard captureTimes.count == 1, let fileCreatedAt = captureTimes.first ?? nil else { return nil }
         return .needsRAWCompanion(primary: primary, fileCreatedAt: fileCreatedAt, rawFilename: rawFilename)
     }
@@ -194,9 +199,18 @@ enum ICloudChecksumReuse {
         return checksums.count == 1 ? checksums.first : nil
     }
 
+    /// The iCloud ID a metadata update should state. Every device sees the same
+    /// iCloud asset under its own prefix, so an ID already naming the asset is
+    /// kept: devices sharing a library would otherwise keep replacing it.
+    static func publishedICloudId(local: String, server: String?) -> String {
+        guard let server, cloudGuid(of: server) == cloudGuid(of: local) else { return local }
+        return server
+    }
+
     /// PHCloudIdentifier strings are "<library-local UUID>:<n>:<iCloud GUID>".
-    /// The prefix changes when the local library is rebuilt or restored; the
-    /// GUID names the iCloud asset itself. nil when there is no GUID.
+    /// The prefix differs per device and changes when the local library is
+    /// rebuilt or restored; the GUID names the iCloud asset itself. nil when
+    /// there is no GUID.
     static func cloudGuid(of iCloudId: String) -> String? {
         let guid = iCloudId.lastIndex(of: ":").map { iCloudId[iCloudId.index(after: $0)...] } ?? iCloudId[...]
         return guid.isEmpty ? nil : String(guid)
@@ -206,9 +220,13 @@ enum ICloudChecksumReuse {
         candidate.originalFilename?.caseInsensitiveCompare(filename) == .orderedSame
     }
 
-    private static func uniqueChecksum(in candidates: [VersionedServerChecksum], filename: String) -> String? {
-        let checksums = Set(candidates.lazy.filter { named($0, filename) }.map(\.checksum))
-        return checksums.count == 1 ? checksums.first : nil
+    /// Devices sharing a library can each have uploaded different bytes for one
+    /// version; the upload stating this device's own iCloud ID then decides.
+    private static func uniqueChecksum(in candidates: [VersionedServerChecksum], iCloudId: String) -> String? {
+        let checksums = Set(candidates.map(\.checksum))
+        guard checksums.count > 1 else { return checksums.first }
+        let own = Set(candidates.lazy.filter { $0.iCloudId == iCloudId }.map(\.checksum))
+        return own.count == 1 ? own.first : nil
     }
 }
 
