@@ -1,11 +1,16 @@
 package handlers
 
 import (
+	"bufio"
+	"bytes"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestBackgroundUploadOptionsSelectsNonResumableFallback(t *testing.T) {
@@ -42,6 +47,184 @@ func TestBackgroundUploadReturnsImmichAssetIDHeader(t *testing.T) {
 	}
 }
 
+// An upload larger than the proxy's memory only works if Immich receives the
+// start of the file while the phone is still sending the rest.
+func TestBackgroundUploadStreamsFile(t *testing.T) {
+	const start, rest = "first half,", "second half"
+	startArrived := make(chan struct{})
+	received := make(chan string, 1)
+	immich := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reader, err := r.MultipartReader()
+		if err != nil {
+			t.Errorf("multipart: %v", err)
+			return
+		}
+		for {
+			part, err := reader.NextPart()
+			if err != nil {
+				t.Errorf("file part: %v", err)
+				return
+			}
+			if part.FormName() != "assetData" {
+				continue
+			}
+			buffer := make([]byte, len(start))
+			_, _ = io.ReadFull(part, buffer)
+			close(startArrived)
+			remaining, _ := io.ReadAll(part)
+			received <- string(buffer) + string(remaining)
+			return
+		}
+	}))
+	defer immich.Close()
+	proxy := httptest.NewServer(BackgroundUploadHandler(immich.URL))
+	defer proxy.Close()
+
+	body, phone := io.Pipe()
+	go func() {
+		_, _ = io.WriteString(phone, start)
+		select {
+		case <-startArrived:
+		case <-time.After(5 * time.Second):
+			t.Error("Immich received nothing before the upload finished")
+		}
+		_, _ = io.WriteString(phone, rest)
+		phone.Close()
+	}()
+	req, err := http.NewRequest(http.MethodPost, proxy.URL, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ContentLength = int64(len(start) + len(rest))
+	req.Header.Set("X-Filename", "clip.mov")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if got := <-received; got != start+rest {
+		t.Fatalf("Immich received %q", got)
+	}
+}
+
+// Immich must never mistake the part of a file sent before the phone
+// disconnected for a complete upload.
+func TestInterruptedUploadIsIncompleteAtImmich(t *testing.T) {
+	for name, request := range map[string]string{
+		"known length":           "X-Filename: clip.mov\r\nContent-Length: 1000\r\n\r\npartial file",
+		"unknown length":         "X-Filename: clip.mov\r\nTransfer-Encoding: chunked\r\n\r\nc\r\npartial file\r\n",
+		"image without filename": "X-Timezone-Offset: +08:00\r\nContent-Length: 1000\r\n\r\npartial file",
+	} {
+		t.Run(name, func(t *testing.T) {
+			complete := make(chan struct{}, 1)
+			immich := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.ParseMultipartForm(1<<20) == nil {
+					complete <- struct{}{}
+				}
+			}))
+			defer immich.Close()
+			proxy := httptest.NewServer(BackgroundUploadHandler(immich.URL))
+			defer proxy.Close()
+
+			phone, err := net.Dial("tcp", proxy.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer phone.Close()
+			fmt.Fprintf(phone, "POST / HTTP/1.1\r\nHost: proxy\r\n%s", request)
+			// Stops sending but still reads, to see how the proxy responds.
+			_ = phone.(*net.TCPConn).CloseWrite()
+			_ = phone.SetReadDeadline(time.Now().Add(5 * time.Second))
+			response, err := http.ReadResponse(bufio.NewReader(phone), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The proxy waits for Immich, so a complete upload is known by now.
+			select {
+			case <-complete:
+				t.Fatal("Immich received a complete upload")
+			default:
+			}
+			if response.StatusCode != http.StatusBadRequest {
+				t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusBadRequest)
+			}
+		})
+	}
+}
+
+// Immich can stall at any point of its response. The upload must still end.
+func TestBackgroundUploadGivesUpOnStalledImmich(t *testing.T) {
+	defer func(original time.Duration) { immichResponseTimeout = original }(immichResponseTimeout)
+	immichResponseTimeout = 100 * time.Millisecond
+
+	for name, sendsHeaders := range map[string]bool{"before the headers": false, "after the headers": true} {
+		t.Run(name, func(t *testing.T) {
+			immich := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				if sendsHeaders {
+					w.WriteHeader(http.StatusCreated)
+					w.(http.Flusher).Flush()
+				}
+				<-r.Context().Done()
+			}))
+			defer immich.Close()
+			defer immich.CloseClientConnections()
+
+			req := httptest.NewRequest(http.MethodPost, "/api/assets/background", strings.NewReader("video"))
+			req.Header.Set("X-Filename", "clip.mov")
+			response, done := httptest.NewRecorder(), make(chan struct{})
+			go func() {
+				BackgroundUploadHandler(immich.URL).ServeHTTP(response, req)
+				close(done)
+			}()
+			select {
+			case <-done:
+				if response.Code != http.StatusBadGateway {
+					t.Fatalf("status = %d, want %d", response.Code, http.StatusBadGateway)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("still waiting for Immich")
+			}
+		})
+	}
+}
+
+func TestBackgroundUploadPreservesBytes(t *testing.T) {
+	t.Setenv("PATH", "") // Without ExifTool, images must still upload unchanged.
+	mp4 := "\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+	for _, test := range []struct {
+		name, header, start, wantName, wantType string
+	}{
+		{"camera RAW", "DSC01387.ARW", "II*\x00", "DSC01387.ARW", "application/octet-stream"},
+		{"HEIC", "IMG_1.HEIC", "heic", "IMG_1.HEIC", "image/heic"},
+		{"video", "clip.MOV", "video", "clip.MOV", "video/quicktime"},
+		{"image without ExifTool", "photo.jpg", "image", "photo.jpg", "image/jpeg"},
+		{"video without filename", "", mp4, "upload.mp4", "video/mp4"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fake, immich := newFakeImmich(t)
+			defer immich.Close()
+			content := []byte(test.start + strings.Repeat("0123456789", 1000))
+			req := httptest.NewRequest(http.MethodPost, "/api/assets/background", bytes.NewReader(content))
+			req.Header.Set("X-Timezone-Offset", "+08:00")
+			if test.header != "" {
+				req.Header.Set("X-Filename", test.header)
+			}
+			BackgroundUploadHandler(immich.URL).ServeHTTP(httptest.NewRecorder(), req)
+			upload := <-fake.uploads
+			if upload["file"] != string(content) {
+				t.Fatal("file bytes changed")
+			}
+			if upload["filename"] != test.wantName || upload["contentType"] != test.wantType {
+				t.Fatalf("uploaded as %s (%s)", upload["filename"], upload["contentType"])
+			}
+			if strings.Contains(upload["metadata"], "sourceChecksum") {
+				t.Fatal("unchanged file has a source checksum")
+			}
+		})
+	}
+}
+
 // fakeImmich assigns IDs from the upload filename and records link requests.
 type fakeImmich struct {
 	uploads chan map[string]string
@@ -65,7 +248,17 @@ func newFakeImmich(t *testing.T) (*fakeImmich, *httptest.Server) {
 		for key, values := range r.MultipartForm.Value {
 			fields[key] = values[0]
 		}
-		fields["filename"] = r.MultipartForm.File["assetData"][0].Filename
+		part := r.MultipartForm.File["assetData"][0]
+		fields["filename"] = part.Filename
+		fields["contentType"] = part.Header.Get("Content-Type")
+		file, err := part.Open()
+		if err != nil {
+			t.Errorf("open file part: %v", err)
+			return
+		}
+		defer file.Close()
+		content, _ := io.ReadAll(file)
+		fields["file"] = string(content)
 		fake.uploads <- fields
 		w.WriteHeader(http.StatusCreated)
 		_, _ = io.WriteString(w, `{"id":"id-`+fields["filename"]+`","duplicate":false}`)
