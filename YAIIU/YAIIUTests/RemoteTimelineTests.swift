@@ -53,9 +53,31 @@ final class RemoteTimelineTests: XCTestCase {
         XCTAssertEqual(timeline.position(from: [2, 0], step: -1), [0, 2])
         XCTAssertNil(timeline.position(from: [0, 0], step: -1))
         XCTAssertNil(timeline.position(from: [2, 1], step: 1))
-        // Opened as the fifth photo of a month that only has three.
-        XCTAssertEqual(timeline.asset(at: timeline.nearestPosition(to: [0, 4]))?.id, "c-2")
+    }
+
+    /// The viewer can prepare the last page of a month before the month loads.
+    func testPagePreparedBeforeItsMonthShrankShowsLastAsset() async {
+        let timeline = RemoteTimeline(
+            loadBuckets: { _ in [self.bucket("b", 5), self.bucket("a", 1)] },
+            loadAssets: { month, _ in self.assets(month == "b" ? 3 : 1, prefix: month) }
+        )
+        await timeline.refresh()
+        await timeline.loadMonth(1)
+        let viewer = RemoteViewerState(timeline: timeline, position: [1, 0])
+        let page = timeline.position(from: [1, 0], step: -1)
+        XCTAssertEqual(page, [0, 4])
+
+        await timeline.loadMonth(0)
+        viewer.open([0, 4])
+
+        XCTAssertEqual(viewer.asset?.id, "b-2")
         XCTAssertEqual(timeline.position(from: [0, 4], step: -1), [0, 1])
+        XCTAssertEqual(timeline.position(from: [0, 4], step: 1), [1, 0])
+        var revealed: IndexPath?
+        let subscription = timeline.changes.sink { if case .reveal(let position) = $0 { revealed = position } }
+        defer { subscription.cancel() }
+        timeline.reveal(viewer.position)
+        XCTAssertEqual(revealed, [0, 2])
     }
 
     func testMonthLoadedBeforeRefreshNeverReplacesNewerData() async {
@@ -127,7 +149,39 @@ final class RemoteTimelineTests: XCTestCase {
 
         isOffline = false
         await timeline.loadMonth(0)
-        XCTAssertNil(timeline.refreshError)
         XCTAssertEqual(timeline.asset(at: [0, 0])?.id, "a-0")
+        // New photos are still missing until the list itself is refreshed.
+        XCTAssertNotNil(timeline.refreshError)
+        await timeline.refresh()
+        XCTAssertNil(timeline.refreshError)
+    }
+
+    func testLoadedMonthDoesNotHideThatAnotherIsMissing() async {
+        var isBroken = true
+        let timeline = RemoteTimeline(
+            loadBuckets: { _ in [self.bucket("b", 1), self.bucket("a", 1)] },
+            loadAssets: { month, _ in
+                if month == "b", isBroken { throw URLError(.timedOut) }
+                return self.assets(1, prefix: month)
+            }
+        )
+        await timeline.refresh()
+        await timeline.loadMonth(0)
+        await timeline.loadMonth(1)
+        XCTAssertNotNil(timeline.refreshError)
+
+        // Reopening the tab must make the grid ask for the missing month again.
+        var reloads = 0
+        let subscription = timeline.changes.sink { if case .reload = $0 { reloads += 1 } }
+        defer { subscription.cancel() }
+        await timeline.refresh(keepingUnchangedMonths: true)
+        XCTAssertEqual(reloads, 1)
+        XCTAssertTrue(timeline.isLoaded(month: 1))
+
+        await timeline.loadMonth(0)
+        XCTAssertNotNil(timeline.refreshError)
+        isBroken = false
+        await timeline.loadMonth(0)
+        XCTAssertNil(timeline.refreshError)
     }
 }

@@ -28,8 +28,11 @@ final class RemoteTimeline: ObservableObject {
     typealias AssetLoader = (String, RemoteConnection) async throws -> [RemoteAsset]
 
     @Published private(set) var phase = Phase.loading
-    /// A refresh or a month that failed while the library is already on screen.
-    @Published private(set) var refreshError: String?
+    /// What failed while the library is already on screen. A failure lasts until
+    /// its own request succeeds: a loaded month must not hide that another is missing.
+    var refreshError: String? { refreshFailure ?? monthFailures.values.first }
+    @Published private var refreshFailure: String?
+    @Published private var monthFailures: [String: String] = [:]
     let changes = PassthroughSubject<Change, Never>()
 
     private(set) var months: [RemoteTimelineBucket] = []
@@ -74,14 +77,16 @@ final class RemoteTimeline: ObservableObject {
         do {
             let buckets = try await loadBuckets(connection()).filter { $0.count > 0 }
             guard requested == generation else { return }
-            refreshError = nil
+            refreshFailure = nil
             phase = .loaded
-            if keepingUnchangedMonths, buckets == months { return }
+            // The grid asks for a failed month again only when it reloads.
+            if keepingUnchangedMonths, buckets == months, monthFailures.isEmpty { return }
 
             let unchanged = keepingUnchangedMonths
                 ? Set(months.filter(buckets.contains).map(\.timeBucket)) : []
             monthTasks.values.forEach { $0.cancel() }
             monthTasks.removeAll()
+            monthFailures.removeAll()
             assetsByMonth = assetsByMonth.filter { unchanged.contains($0.key) }
             months = buckets
             changes.send(.reload)
@@ -89,7 +94,7 @@ final class RemoteTimeline: ObservableObject {
             guard requested == generation, !Self.isCancellation(error) else { return }
             logError("Server library failed to load: \(error.localizedDescription)", category: .api)
             let message = UserFacingError.message(for: error, context: .browse)
-            if months.isEmpty { phase = .failed(message) } else { refreshError = message }
+            if months.isEmpty { phase = .failed(message) } else { refreshFailure = message }
         }
     }
 
@@ -112,14 +117,14 @@ final class RemoteTimeline: ObservableObject {
             assetsByMonth[key] = assets
             // Photos can be added or deleted between the two requests.
             months[index] = RemoteTimelineBucket(timeBucket: key, count: assets.count)
-            refreshError = nil
+            monthFailures[key] = nil
             changes.send(.month(index))
         } catch {
             guard !Task.isCancelled else { return }
             monthTasks[key] = nil
             guard !Self.isCancellation(error) else { return }
             logError("Month \(key) of the server library failed to load: \(error.localizedDescription)", category: .api)
-            refreshError = UserFacingError.message(for: error, context: .browse)
+            monthFailures[key] = UserFacingError.message(for: error, context: .browse)
         }
     }
 
@@ -131,11 +136,13 @@ final class RemoteTimeline: ObservableObject {
 
     /// Scrolls the grid to a photo that was opened by swiping.
     func reveal(_ position: IndexPath) {
-        changes.send(.reveal(position))
+        changes.send(.reveal(nearestPosition(to: position)))
     }
 
-    /// Nil while the month is not loaded.
+    /// Nil while the month is not loaded. A position past the end of a month
+    /// that turned out smaller means its last asset.
     func asset(at position: IndexPath) -> RemoteAsset? {
+        let position = nearestPosition(to: position)
         guard months.indices.contains(position.section),
               let assets = assetsByMonth[months[position.section].timeBucket],
               assets.indices.contains(position.item) else { return nil }
@@ -147,7 +154,7 @@ final class RemoteTimeline: ObservableObject {
     }
 
     /// A month can turn out smaller than announced once its assets are loaded.
-    func nearestPosition(to position: IndexPath) -> IndexPath {
+    private func nearestPosition(to position: IndexPath) -> IndexPath {
         guard months.indices.contains(position.section) else { return position }
         let last = max(0, months[position.section].count - 1)
         return IndexPath(item: min(position.item, last), section: position.section)

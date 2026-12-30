@@ -328,7 +328,7 @@ private struct RemoteAssetPage: View {
         preview.startLoading()
         await timeline.loadMonth(position.section)
         guard !Task.isCancelled else { return }
-        guard let asset = timeline.asset(at: timeline.nearestPosition(to: position)) else {
+        guard let asset = timeline.asset(at: position) else {
             preview.finish(with: nil)
             return
         }

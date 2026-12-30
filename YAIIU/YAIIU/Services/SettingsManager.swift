@@ -238,6 +238,7 @@ class SettingsManager: ObservableObject {
         saveSettings()
     }
 
+    @MainActor
     func logout() {
         logInfo("Auth logout: explicitly invoked", category: .app)
         AlbumSyncService.invalidateInFlightSync()

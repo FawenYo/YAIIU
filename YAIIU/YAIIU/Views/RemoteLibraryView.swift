@@ -177,7 +177,7 @@ private struct RemoteGrid: UIViewRepresentable {
 
         private func show(_ indexPath: IndexPath, in cell: UICollectionViewCell?) {
             guard let cell = cell as? RemoteGridCell else { return }
-            cell.show(timeline.asset(at: indexPath), connection: timeline.currentConnection)
+            cell.show(timeline.asset(at: indexPath), from: timeline)
         }
 
         /// Loads what is on screen after a short pause, so dragging the scroll bar
@@ -286,12 +286,12 @@ private final class RemoteGridCell: UICollectionViewCell {
 
     override func prepareForReuse() {
         super.prepareForReuse()
-        show(nil, connection: nil)
+        show(nil, from: nil)
     }
 
     /// Safe to repeat: keeps the picture of an unchanged asset and restarts a
     /// download that was cancelled or failed.
-    func show(_ asset: RemoteAsset?, connection: RemoteConnection?) {
+    func show(_ asset: RemoteAsset?, from timeline: RemoteTimeline?) {
         if asset != self.asset {
             cancelLoading()
             self.asset = asset
@@ -300,9 +300,12 @@ private final class RemoteGridCell: UICollectionViewCell {
             durationLabel.isHidden = durationLabel.text == nil
             favoriteIcon.isHidden = asset?.isFavorite != true
         }
-        guard let asset, let connection, imageView.image == nil, loadTask == nil else { return }
+        guard let asset, let timeline, imageView.image == nil, loadTask == nil else { return }
         loadTask = Task { [weak self] in
-            let image = try? await RemoteImageLoader.shared.image(for: asset, size: .thumbnail, connection: connection)
+            // The login is read when the load starts, because a logout can come first.
+            let image = try? await RemoteImageLoader.shared.image(
+                for: asset, size: .thumbnail, connection: timeline.currentConnection
+            )
             guard !Task.isCancelled, let self else { return }
             loadTask = nil
             imageView.image = image

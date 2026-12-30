@@ -2,8 +2,9 @@ import AVFoundation
 import ImageIO
 import UIKit
 
-/// Loads the server's rendered images. Decoded thumbnails stay in memory, and
-/// URLSession keeps the downloaded files on disk as long as the server allows.
+/// Loads the server's rendered images. Decoded thumbnails stay in memory and
+/// downloaded files on disk until logout.
+@MainActor
 final class RemoteImageLoader: NSObject, URLSessionTaskDelegate {
     static let shared = RemoteImageLoader()
 
@@ -24,8 +25,7 @@ final class RemoteImageLoader: NSObject, URLSessionTaskDelegate {
         }
     }
 
-    /// NSCache is thread-safe but not marked Sendable.
-    nonisolated(unsafe) private let thumbnails = NSCache<NSString, UIImage>()
+    private let thumbnails = NSCache<NSString, UIImage>()
     private let urlCache = URLCache(
         memoryCapacity: 0,
         diskCapacity: 512 * 1024 * 1024,
@@ -33,17 +33,29 @@ final class RemoteImageLoader: NSObject, URLSessionTaskDelegate {
     )
     private lazy var session: URLSession = {
         let configuration = URLSessionConfiguration.default
-        configuration.urlCache = urlCache
+        // Loads store their files themselves: URLSession can still store a response
+        // after returning it, when a logout has already emptied the cache.
+        configuration.urlCache = nil
         configuration.timeoutIntervalForRequest = 30
         return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
     }()
+    /// Loads of the current login. The session itself is never invalidated at
+    /// logout: starting a request on an invalidated session crashes the app.
+    private var loads: Set<Task<CGImage, Error>> = []
 
     override private init() {
         super.init()
         thumbnails.totalCostLimit = 64 * 1024 * 1024
         NotificationCenter.default.addObserver(
-            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: nil
-        ) { [thumbnails] _ in thumbnails.removeAllObjects() }
+            self,
+            selector: #selector(removeThumbnails),
+            name: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil
+        )
+    }
+
+    @objc private func removeThumbnails() {
+        thumbnails.removeAllObjects()
     }
 
     func cachedThumbnail(for asset: RemoteAsset) -> UIImage? {
@@ -54,16 +66,27 @@ final class RemoteImageLoader: NSObject, URLSessionTaskDelegate {
         var request = URLRequest(url: try Self.imageURL(for: asset, size: size, serverURL: connection.serverURL))
         request.setValue("Bearer \(connection.accessToken)", forHTTPHeaderField: "Authorization")
 
-        let (data, response) = try await session.data(for: request)
-        guard let status = (response as? HTTPURLResponse)?.statusCode else { throw ImmichAPIError.invalidResponse }
-        guard status == 200 else { throw ImmichAPIError.serverError(statusCode: status, message: "") }
-        try Task.checkCancellation()
-
-        // Decoding must never run on the caller's main actor.
-        let decoded = await Task.detached(priority: .userInitiated) {
-            Self.decode(data, maxPixelSize: size.maxPixelSize)
-        }.value
-        guard let decoded else { throw ImmichAPIError.invalidResponse }
+        // Detached because decoding must never run on the main actor.
+        let load = Task.detached(priority: .userInitiated) { [session, urlCache, request] in
+            if let cached = urlCache.cachedResponse(for: request),
+               let image = Self.decode(cached.data, maxPixelSize: size.maxPixelSize) {
+                return image
+            }
+            let (data, response) = try await session.data(for: request)
+            guard let status = (response as? HTTPURLResponse)?.statusCode else { throw ImmichAPIError.invalidResponse }
+            guard status == 200 else { throw ImmichAPIError.serverError(statusCode: status, message: "") }
+            try Task.checkCancellation()
+            guard let image = Self.decode(data, maxPixelSize: size.maxPixelSize) else {
+                throw ImmichAPIError.invalidResponse
+            }
+            urlCache.storeCachedResponse(CachedURLResponse(response: response, data: data), for: request)
+            return image
+        }
+        loads.insert(load)
+        defer { loads.remove(load) }
+        let decoded = try await withTaskCancellationHandler { try await load.value } onCancel: { load.cancel() }
+        // A logout drops all loads and empties the cache.
+        guard loads.contains(load) else { throw CancellationError() }
 
         if size == .thumbnail {
             thumbnails.setObject(
@@ -89,15 +112,23 @@ final class RemoteImageLoader: NSObject, URLSessionTaskDelegate {
 
     /// Private photos of the account must not outlive its login.
     func removeAll() {
+        let ended = loads
+        loads.removeAll()
+        ended.forEach { $0.cancel() }
         thumbnails.removeAllObjects()
         urlCache.removeAllCachedResponses()
+        Task {
+            // A load that was just finishing can still store its file.
+            for load in ended { _ = await load.result }
+            urlCache.removeAllCachedResponses()
+        }
     }
 
     // MARK: - URLSessionTaskDelegate
 
     /// URLSession drops the login when it follows a redirect, which the server
     /// uses to send a full-size request to the original file.
-    func urlSession(
+    nonisolated func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
         willPerformHTTPRedirection response: HTTPURLResponse,
@@ -105,13 +136,21 @@ final class RemoteImageLoader: NSObject, URLSessionTaskDelegate {
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
         var request = request
-        if let original = task.originalRequest,
-           request.url?.host() == original.url?.host(),
-           request.url?.port == original.url?.port,
-           request.url?.scheme == original.url?.scheme {
+        if let original = task.originalRequest, let from = original.url, let to = request.url,
+           Self.isSameOrigin(from, to) {
             request.setValue(original.value(forHTTPHeaderField: "Authorization"), forHTTPHeaderField: "Authorization")
         }
         completionHandler(request)
+    }
+
+    /// The original address is as the user typed it, while URLSession writes the
+    /// redirected one in lowercase.
+    nonisolated static func isSameOrigin(_ first: URL, _ second: URL) -> Bool {
+        func origin(_ url: URL) -> (String?, String?, Int) {
+            let scheme = url.scheme?.lowercased()
+            return (scheme, url.host()?.lowercased(), url.port ?? (scheme == "https" ? 443 : 80))
+        }
+        return origin(first) == origin(second)
     }
 
     // MARK: - Helpers
@@ -134,7 +173,7 @@ final class RemoteImageLoader: NSObject, URLSessionTaskDelegate {
         return url
     }
 
-    private static func decode(_ data: Data, maxPixelSize: Int) -> CGImage? {
+    nonisolated private static func decode(_ data: Data, maxPixelSize: Int) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(
             data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary
         ) else { return nil }
