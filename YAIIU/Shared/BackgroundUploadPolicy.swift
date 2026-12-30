@@ -128,7 +128,8 @@ final class InitialServerMatch {
         self.preferences = preferences
     }
 
-    private var requiredSince: Date? {
+    /// Login whose library is not compared with the server yet.
+    var requiredSince: Date? {
         preferences?.object(forKey: requiredSinceKey) as? Date
     }
 

@@ -25,8 +25,8 @@ final class RemoteImageLoaderTests: XCTestCase {
         let port = try XCTUnwrap(server.port)
 
         let asset = RemoteAsset(
-            id: UUID().uuidString, isImage: true, isFavorite: false, ratio: 1, thumbhash: nil,
-            durationMilliseconds: nil, fileCreatedAt: "2026-12-01T00:00:00", localOffsetHours: 0
+            id: UUID(), creationDate: Date(), width: 1, height: 1, durationMilliseconds: 0,
+            isVideo: false, isFavorite: false, imageVersion: 0
         )
         let ended = expectation(description: "Load ended")
         var result: Result<UIImage, Error>?

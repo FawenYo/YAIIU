@@ -184,6 +184,21 @@ final class SyncStreamParserTests: XCTestCase {
         XCTAssertEqual(ImmichAPIService.parseAssetStream(data).assets.map(\.livePhotoVideoId), ["video-1", nil])
     }
 
+    func testAssetParserReadsWhatTheGridShows() throws {
+        let data = Data("""
+        {"type":"AssetV2","ack":"AssetV2|ack-1","data":{"id":"clip","checksum":"c","ownerId":"owner-1","visibility":"timeline","isFavorite":true,"width":1920,"height":1080,"duration":12345,"thumbhash":"foobar"}}
+        {"type":"AssetV2","ack":"AssetV2|ack-2","data":{"id":"new","checksum":"c","ownerId":"owner-1","visibility":"hidden","isFavorite":false,"width":null,"height":null,"duration":null,"thumbhash":null}}
+        """.utf8)
+
+        XCTAssertEqual(ImmichAPIService.parseAssetStream(data).assets.map(\.display), [
+            ServerAssetDisplay(
+                visibility: "timeline", isFavorite: true, width: 1920, height: 1080,
+                durationMilliseconds: 12345, imageVersion: Int64(bitPattern: 0x85944171f73967e8)
+            ),
+            ServerAssetDisplay(visibility: "hidden"),
+        ])
+    }
+
     func testParsersSkipMalformedLines() throws {
         let data = Data("""
         not-json

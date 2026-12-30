@@ -163,30 +163,11 @@ struct PhotoThumbnailView: View {
                     Color.white.opacity(0.35)
                 }
                 
-                // Bottom-left badges: video duration and favorite indicator
-                VStack {
-                    Spacer()
-                    HStack(spacing: 4) {
-                        // Read from the asset: metadata-only PhotoKit changes (favorite
-                        // toggles) rebind a fresh PHAsset without reloading the thumbnail.
-                        if asset.mediaType == .video {
-                            Text(formatDuration(asset.duration))
-                                .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(.white)
-                                .overlayGlyphShadow()
-                        }
-                        
-                        if asset.isFavorite {
-                            Image(systemName: "heart.fill")
-                                .font(.system(size: 13))
-                                .foregroundStyle(.white)
-                                .overlayGlyphShadow()
-                        }
-                        
-                        Spacer()
-                    }
-                    .padding(6)
-                }
+                // Read from the asset: metadata-only PhotoKit changes (favorite
+                // toggles) rebind a fresh PHAsset without reloading the thumbnail.
+                ThumbnailCaption(
+                    duration: asset.mediaType == .video ? asset.duration : nil, isFavorite: asset.isFavorite
+                )
                 
                 // RAW Badge
                 if hasRAW {
@@ -257,47 +238,14 @@ struct PhotoThumbnailView: View {
     }
     
     /// No per-cell spinner while checking: it was measurable main-thread work.
-    private var syncStatusBadge: some View {
-        ZStack {
-            // Stands in for a blurred shadow, which cost offscreen passes in every cell.
-            Circle()
-                .fill(Color.black.opacity(0.15))
-                .frame(width: 24, height: 24)
-                .offset(y: 0.5)
-            
-            Circle()
-                .fill(Color.white)
-                .frame(width: 22, height: 22)
-            
-            switch syncStatus {
-            case .pending:
-                Image(systemName: "cloud")
-                    .font(.system(size: 12))
-                    .foregroundColor(.gray)
-            
-            case .processing, .checking:
-                Image(systemName: "cloud")
-                    .font(.system(size: 12))
-                    .foregroundColor(.blue)
-            
-            case .notUploaded:
-                Image(systemName: "icloud.and.arrow.up")
-                    .font(.system(size: 11))
-                    .foregroundColor(.orange)
-            
-            case .uploaded:
-                Image(systemName: "checkmark.icloud.fill")
-                    .font(.system(size: 13))
-                    .foregroundColor(.green)
-            
-            case .error:
-                Image(systemName: "exclamationmark.icloud")
-                    .font(.system(size: 12))
-                    .foregroundColor(.red)
-            }
+    private var syncStatusBadge: ThumbnailBadge {
+        switch syncStatus {
+        case .pending: ThumbnailBadge(symbol: "cloud", size: 12, color: .gray)
+        case .processing, .checking: ThumbnailBadge(symbol: "cloud", size: 12, color: .blue)
+        case .notUploaded: ThumbnailBadge(symbol: "icloud.and.arrow.up", size: 11, color: .orange)
+        case .uploaded: ThumbnailBadge(symbol: "checkmark.icloud.fill", size: 13, color: .green)
+        case .error: ThumbnailBadge(symbol: "exclamationmark.icloud", size: 12, color: .red)
         }
-        .padding(3)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
     }
     
     @ViewBuilder
@@ -398,11 +346,118 @@ struct PhotoThumbnailView: View {
         fastRequestID = nil
         ThumbnailCache.shared.cancelFastThumbnail(requestID)
     }
+}
 
-    private func formatDuration(_ duration: TimeInterval) -> String {
-        let minutes = Int(duration) / 60
-        let seconds = Int(duration) % 60
-        return String(format: "%d:%02d", minutes, seconds)
+/// Grid cell of a photo that is only on the server.
+struct ServerThumbnailView: View {
+    let asset: RemoteAsset
+    let isSelectionMode: Bool
+    let connection: () -> RemoteConnection
+
+    @State private var thumbnail: UIImage?
+
+    /// Waits before each attempt. The first keeps fast scrolling from requesting
+    /// every photo on the way.
+    private static let attemptDelays: [Duration] = [.milliseconds(150), .seconds(2), .seconds(6)]
+
+    var body: some View {
+        Color(.secondarySystemFill)
+            .overlay {
+                if let thumbnail {
+                    Image(uiImage: thumbnail)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                }
+            }
+            .clipped()
+            .overlay {
+                ThumbnailCaption(duration: asset.isVideo ? asset.duration : nil, isFavorite: asset.isFavorite)
+            }
+            .overlay { ThumbnailBadge.serverOnly }
+            // Selecting is for uploading, which these photos do not need.
+            .opacity(isSelectionMode ? 0.35 : 1)
+            .contentShape(Rectangle())
+            .task(id: asset) { await loadThumbnail() }
+            .onDisappear { thumbnail = nil }
+    }
+
+    private func loadThumbnail() async {
+        thumbnail = RemoteImageLoader.shared.cachedThumbnail(for: asset)
+        guard thumbnail == nil else { return }
+        for delay in Self.attemptDelays {
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            do {
+                thumbnail = try await RemoteImageLoader.shared.image(
+                    for: asset, size: .thumbnail, connection: connection()
+                )
+                return
+            } catch is URLError {
+                continue
+            } catch {
+                return
+            }
+        }
+    }
+}
+
+/// Video duration and favorite mark in the bottom-leading corner of a cell.
+private struct ThumbnailCaption: View {
+    let duration: TimeInterval?
+    let isFavorite: Bool
+
+    var body: some View {
+        VStack {
+            Spacer()
+            HStack(spacing: 4) {
+                if let duration {
+                    Text(String(format: "%d:%02d", Int(duration) / 60, Int(duration) % 60))
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .overlayGlyphShadow()
+                }
+
+                if isFavorite {
+                    Image(systemName: "heart.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white)
+                        .overlayGlyphShadow()
+                }
+
+                Spacer()
+            }
+            .padding(6)
+        }
+    }
+}
+
+/// Where a photo is stored, in the bottom-trailing corner of a cell.
+private struct ThumbnailBadge: View {
+    /// Counterpart of the arrow pointing up on photos that are not uploaded.
+    static let serverOnly = ThumbnailBadge(symbol: RemoteAsset.symbolName, size: 11, color: .blue)
+
+    let symbol: String
+    let size: CGFloat
+    let color: Color
+
+    var body: some View {
+        ZStack {
+            // Stands in for a blurred shadow, which cost offscreen passes in every cell.
+            Circle()
+                .fill(Color.black.opacity(0.15))
+                .frame(width: 24, height: 24)
+                .offset(y: 0.5)
+
+            Circle()
+                .fill(Color.white)
+                .frame(width: 22, height: 22)
+
+            Image(systemName: symbol)
+                .font(.system(size: size))
+                .foregroundColor(color)
+        }
+        .padding(3)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
     }
 }
 

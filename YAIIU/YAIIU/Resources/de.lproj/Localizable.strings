@@ -5,7 +5,6 @@
 
 // MARK: - Tab Items
 "tab.photos" = "Fotos";
-"tab.server" = "Server";
 "tab.upload" = "Hochladen";
 "tab.settings" = "Einstellungen";
 
@@ -308,6 +307,7 @@
 "syncStatus.checking" = "Wird geprüft";
 "syncStatus.notUploaded" = "Nicht hochgeladen";
 "syncStatus.uploaded" = "Hochgeladen";
+"syncStatus.serverOnly" = "Nur auf dem Server";
 "syncStatus.error" = "Konnte nicht geprüft werden";
 
 // MARK: - Shared Additions
@@ -350,6 +350,3 @@
 "photoDetail.loading" = "Wird geladen";
 "photoDetail.loadFailed" = "Laden nicht möglich";
 "photoDetail.playLivePhoto" = "Live Photo abspielen";
-
-// MARK: - Server Library
-"remoteLibrary.empty.message" = "Fotos und Videos auf deinem Immich-Server erscheinen hier.";

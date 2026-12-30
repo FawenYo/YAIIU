@@ -269,7 +269,7 @@ class ServerAssetSyncService {
         if syncType == "delta", syncMetadata?.hasLivePhotoVideos == false {
             do {
                 try await apiService.forgetAssetCheckpoint(serverURL: serverURL, apiKey: apiKey)
-                logInfo("Receiving every server asset once more to learn which Live Photos have their video", category: .sync)
+                logInfo("Receiving every server asset once more to fill in details added by an update", category: .sync)
             } catch {
                 hasLivePhotoVideos = false
                 logWarning("Could not request every server asset again; the next sync retries it: \(error.localizedDescription)", category: .sync)
@@ -436,6 +436,7 @@ class ServerAssetSyncService {
                 ownerId: asset.ownerId
             )
             record.livePhotoVideoId = asset.livePhotoVideoId
+            record.display = asset.display
             if isDelta, existing?.checksum != record.checksum {
                 addChecksums(existing)
                 addChecksums(record)

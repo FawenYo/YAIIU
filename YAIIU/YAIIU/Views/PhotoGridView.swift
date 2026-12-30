@@ -304,7 +304,7 @@ enum PhotoGridMetrics {
 }
 
 /// Square cells whose column count and size follow the current width.
-class SquareGridLayout: UICollectionViewFlowLayout {
+private final class SquareGridLayout: UICollectionViewFlowLayout {
     let spacing: CGFloat
     let horizontalPadding: CGFloat
 
@@ -326,8 +326,7 @@ class SquareGridLayout: UICollectionViewFlowLayout {
             let scale = collectionView.traitCollection.displayScale
             // Round down to whole pixels so rounding never wraps the last column.
             let side = max(1, floor(usable / CGFloat(columnCount) * scale) / scale)
-            let size = CGSize(width: side, height: side)
-            if itemSize != size { itemSize = size }
+            itemSize = CGSize(width: side, height: side)
         }
         super.prepare()
     }
@@ -365,7 +364,7 @@ final class GridCellLocator {
 /// UIKit grid with reused cells. LazyVGrid kept every scrolled-past cell's
 /// view graph alive, so memory grew with scroll distance on large libraries.
 private struct PhotoGridCollectionView<Cell: View>: UIViewRepresentable {
-    let itemCount: Int
+    let timeline: LibraryTimeline
     /// Changes when the grid must return to the top (filter change, manual refresh).
     let resetToken: UUID
     let locator: GridCellLocator
@@ -417,8 +416,8 @@ private struct PhotoGridCollectionView<Cell: View>: UIViewRepresentable {
                     CGPoint(x: 0, y: -collectionView.adjustedContentInset.top), animated: false
                 )
             }
-        } else if itemCount != previous.itemCount {
-            collectionView.reloadData()
+        } else if timeline.count != previous.timeline.count {
+            coordinator.reload(collectionView, replacing: previous.timeline)
         } else {
             coordinator.rebindVisibleCells(in: collectionView)
         }
@@ -453,6 +452,24 @@ private struct PhotoGridCollectionView<Cell: View>: UIViewRepresentable {
             cell.configuredVersion = inputsVersion
         }
 
+        /// Server photos arrive while the user may already be scrolling; those
+        /// inserted above must not push away what is on screen.
+        func reload(_ collectionView: UICollectionView, replacing previous: LibraryTimeline) {
+            let layout = collectionView.collectionViewLayout
+            guard isScrolledPastTop, previous.localCount == parent.timeline.localCount,
+                  let first = collectionView.indexPathsForVisibleItems.min(), first.item < previous.count,
+                  let oldFrame = layout.layoutAttributesForItem(at: first)?.frame,
+                  let position = parent.timeline.position(of: previous[first.item]) else {
+                collectionView.reloadData()
+                return
+            }
+            collectionView.reloadData()
+            collectionView.layoutIfNeeded()
+            guard let newFrame = layout.layoutAttributesForItem(at: IndexPath(item: position, section: 0))?.frame,
+                  newFrame.minY != oldFrame.minY else { return }
+            collectionView.contentOffset.y += newFrame.minY - oldFrame.minY
+        }
+
         /// Rebinds visible cells to the latest SwiftUI inputs; cell views react to
         /// index/refresh changes themselves. Prefetched off-screen cells are rebound
         /// in willDisplay.
@@ -466,7 +483,7 @@ private struct PhotoGridCollectionView<Cell: View>: UIViewRepresentable {
         }
 
         func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
-            parent.itemCount
+            parent.timeline.count
         }
 
         func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
@@ -554,6 +571,8 @@ struct PhotoGridView: View {
     @State private var photoFilterVersion = 0
     
     @State private var filteredIndices: [Int] = []
+    /// Order of the favorites and album filters; replaced together with `filteredIndices`.
+    @State private var filteredTimeline = LibraryTimeline()
     /// Keep indexed fetch ownership out of State's saved value history. Existing
     /// index/generation state and refreshToken publish replacements together.
     @State private var fetchStorage = PhotoGridFetchStorage<PHFetchResult<PHAsset>>()
@@ -618,15 +637,14 @@ struct PhotoGridView: View {
         return ThumbnailCache.targetSize(forGridCellWidth: gridCellSide, displayScale: displayScale)
     }
     
-    private var displayCount: Int {
-        switch currentFilter {
-        case .all:
-            return photoLibraryManager.assetCount
-        case .notUploaded, .favorites, .album:
-            // During PhotoKit refreshes, display the last *valid* snapshot rather
-            // than presenting a false empty gallery for several seconds.
-            return filteredFetchResult == nil ? 0 : filteredIndices.count
-        }
+    private var displayCount: Int { timeline.count }
+
+    private var timeline: LibraryTimeline {
+        if currentFilter == .all { return photoLibraryManager.timeline }
+        // During PhotoKit refreshes, display the last *valid* snapshot rather
+        // than presenting a false empty gallery for several seconds.
+        guard filteredFetchResult != nil else { return LibraryTimeline() }
+        return currentFilter == .notUploaded ? LibraryTimeline(localCount: filteredIndices.count) : filteredTimeline
     }
 
     /// A background PhotoKit refresh does not invalidate the old, retained
@@ -661,7 +679,7 @@ struct PhotoGridView: View {
     }
 
     private var canSelectDisplayedPhotos: Bool {
-        displayCount > 0 && (currentFilter == .all || filteredFetchResult != nil)
+        timeline.localCount > 0 && (currentFilter == .all || filteredFetchResult != nil)
     }
 
     private var visibleAlbumChoices: [PhotoAlbumOption] {
@@ -757,6 +775,7 @@ struct PhotoGridView: View {
                 PhotoDetailView(
                     photoLibraryManager: photoLibraryManager,
                     displayIndices: currentFilter == .all ? nil : filteredIndices,
+                    displayTimeline: currentFilter == .all ? nil : timeline,
                     displayIndexGeneration: photoDetailIndexGeneration,
                     initialIndex: selectedPhotoIndex,
                     thumbnailTargetSize: thumbnailTargetSize,
@@ -826,7 +845,7 @@ struct PhotoGridView: View {
             // The last asset can disappear while its detail view is open.
             // Clear the presentation state even though the displayCount guard
             // has already removed PhotoDetailView from the hierarchy.
-            if newValue == 0 && showingPhotoDetail && currentFilter == .all {
+            if displayCount == 0 && showingPhotoDetail && currentFilter == .all {
                 showingPhotoDetail = false
             }
         }
@@ -885,6 +904,7 @@ struct PhotoGridView: View {
                 stopPrefetching()
             } else if oldValue {
                 scheduleCountRefresh()
+                photoLibraryManager.refreshServerAssets()
                 syncPendingICloudIds()
                 if foregroundRefreshPending {
                     foregroundRefreshPending = false
@@ -904,6 +924,12 @@ struct PhotoGridView: View {
             cachedNotUploadedCount = nil
             syncStatusGeneration &+= 1
             scheduleCountRefresh()
+            if !hashManager.isProcessing && !uploadManager.isUploading {
+                photoLibraryManager.refreshServerAssets()
+            }
+        }
+        .onReceive(photoLibraryManager.$serverAssets.dropFirst().receive(on: RunLoop.main)) { _ in
+            if currentFilter == .favorites { refreshPhotoKitFilter() }
         }
         .onReceive(hashManager.$isSyncStatusCacheReady.receive(on: RunLoop.main)) { _ in
             scheduleCountRefresh()
@@ -1265,15 +1291,13 @@ struct PhotoGridView: View {
     
     private var simpleGridView: some View {
         PhotoGridCollectionView(
-            itemCount: displayCount,
+            timeline: timeline,
             resetToken: gridResetToken,
             locator: cellLocator,
             isSelectionMode: isSelectionMode,
             spacing: Self.gridSpacing,
             horizontalPadding: Self.gridHorizontalPadding,
-            cell: { displayIndex in
-                gridItemView(assetIndex: resolveActualIndex(displayIndex), displayIndex: displayIndex)
-            },
+            cell: { gridCell(at: $0) },
             onScrolledPastTopChanged: { titleState.isScrolledPastTop = $0 },
             onRefresh: { await refreshPhotosAsync() },
             onDragBegan: { handleDragBegan(at: $0) },
@@ -1282,7 +1306,7 @@ struct PhotoGridView: View {
         )
     }
     
-    private func updateVisibleDate(for displayIndex: Int, assetIndex: Int, isAppearing: Bool) {
+    private func updateVisibleDate(for displayIndex: Int, isAppearing: Bool) {
         if isAppearing {
             visibleDisplayIndices.insert(displayIndex)
         } else {
@@ -1295,8 +1319,12 @@ struct PhotoGridView: View {
     private func refreshCurrentVisibleDate() {
         guard let minDisplayIndex = visibleDisplayIndices.min(),
               minDisplayIndex < displayCount else { return }
-        let minAssetIndex = resolveActualIndex(minDisplayIndex)
-        guard let date = assetForDisplay(at: minAssetIndex)?.creationDate else { return }
+        let date: Date? = if case .server(let asset) = timeline[minDisplayIndex] {
+            asset.creationDate
+        } else {
+            localAsset(at: minDisplayIndex)?.creationDate
+        }
+        guard let date else { return }
         
         let newText = DateFormatting.formatSectionDate(date)
         if newText != titleState.visibleDate {
@@ -1304,14 +1332,22 @@ struct PhotoGridView: View {
         }
     }
     
-    private func resolveActualIndex(_ displayIndex: Int) -> Int {
+    /// Library position of a photo from its position among the displayed photos
+    /// of this device.
+    private func resolveActualIndex(_ localIndex: Int) -> Int {
         switch currentFilter {
         case .all:
-            return displayIndex
+            return localIndex
         case .notUploaded, .favorites, .album:
-            guard displayIndex < filteredIndices.count else { return displayIndex }
-            return filteredIndices[displayIndex]
+            guard localIndex < filteredIndices.count else { return localIndex }
+            return filteredIndices[localIndex]
         }
+    }
+
+    /// Nil for photos that are only on the server.
+    private func localAsset(at displayIndex: Int) -> PHAsset? {
+        guard case .local(let localIndex) = timeline[displayIndex] else { return nil }
+        return assetForDisplay(at: resolveActualIndex(localIndex))
     }
     
     /// Resolve against the fetch that created the filtered index, not the
@@ -1326,6 +1362,32 @@ struct PhotoGridView: View {
     }
 
     // MARK: - Grid Item View
+
+    @ViewBuilder
+    private func gridCell(at displayIndex: Int) -> some View {
+        switch timeline[displayIndex] {
+        case .local(let localIndex):
+            gridItemView(assetIndex: resolveActualIndex(localIndex), displayIndex: displayIndex)
+        case .server(let asset):
+            ServerThumbnailView(
+                asset: asset,
+                isSelectionMode: isSelectionMode,
+                connection: { settingsManager.remoteConnection }
+            )
+            // The grid reuses a display index for another photo after an insert.
+            .id(asset.id)
+            .onTapGesture {
+                if !isSelectionMode { openPhotoDetail(at: displayIndex) }
+            }
+            .onAppear { onItemAppear(displayIndex: displayIndex) }
+            .onDisappear { onItemDisappear(displayIndex: displayIndex) }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(accessibilityTitle(isVideo: asset.isVideo, date: asset.creationDate))
+            .accessibilityValue(asset.isFavorite
+                ? "\(L10n.SyncStatus.serverOnly), \(L10n.PhotoGrid.itemFavorite)" : L10n.SyncStatus.serverOnly)
+            .accessibilityAddTraits(.isButton)
+        }
+    }
     
     @ViewBuilder
     private func gridItemView(assetIndex: Int, displayIndex: Int) -> some View {
@@ -1364,9 +1426,9 @@ struct PhotoGridView: View {
                 }
             }
         case .appear:
-            onItemAppear(displayIndex: displayIndex, assetIndex: assetIndex)
+            onItemAppear(displayIndex: displayIndex)
         case .disappear:
-            onItemDisappear(displayIndex: displayIndex, assetIndex: assetIndex)
+            onItemDisappear(displayIndex: displayIndex)
         }
     }
     
@@ -1624,6 +1686,7 @@ struct PhotoGridView: View {
         isFilterLoading = false
         currentFilter = filter
         filteredIndices = []
+        filteredTimeline = LibraryTimeline()
         filteredFetchResult = nil
         fetchStorage.filteredIndexGeneration = nil
         filteredIndicesGeneration = nil
@@ -1712,7 +1775,14 @@ struct PhotoGridView: View {
                       self.photoLibraryManager.assetFetchGeneration == generation,
                       self.photoLibraryManager.orderedIdentifiersGeneration == generation else { return }
 
-                if self.showingPhotoDetail && self.filteredIndices != indices {
+                // Positions match the identifier snapshot of this generation.
+                let dates = self.photoLibraryManager.orderedCreationDates
+                let timeline = LibraryTimeline(
+                    localDates: indices.map { dates[$0] },
+                    serverAssets: filter == .favorites ? self.photoLibraryManager.serverAssets.filter(\.isFavorite) : []
+                )
+                if self.showingPhotoDetail, self.filteredIndices != indices ||
+                    self.filteredTimeline.serverAssets != timeline.serverAssets {
                     // PhotoDetailView stores its PHAsset in @State; dismiss rather
                     // than leave it showing a removed/incorrect album item.
                     self.showingPhotoDetail = false
@@ -1721,6 +1791,7 @@ struct PhotoGridView: View {
                     self.selectedAssets.formIntersection(visibleIdentifiers)
                 }
                 self.filteredIndices = indices
+                self.filteredTimeline = timeline
                 self.filteredFetchResult = self.photoLibraryManager.fetchResult
                 self.fetchStorage.filteredIndexGeneration = self.photoLibraryManager.assetIndexGeneration
                 self.filteredIndicesGeneration = generation
@@ -2003,13 +2074,13 @@ struct PhotoGridView: View {
         }
     }
     
-    private func onItemAppear(displayIndex: Int, assetIndex: Int) {
+    private func onItemAppear(displayIndex: Int) {
         prefetchThumbnails(aroundDisplayIndex: displayIndex)
-        updateVisibleDate(for: displayIndex, assetIndex: assetIndex, isAppearing: true)
+        updateVisibleDate(for: displayIndex, isAppearing: true)
     }
     
-    private func onItemDisappear(displayIndex: Int, assetIndex: Int) {
-        updateVisibleDate(for: displayIndex, assetIndex: assetIndex, isAppearing: false)
+    private func onItemDisappear(displayIndex: Int) {
+        updateVisibleDate(for: displayIndex, isAppearing: false)
     }
     
     private func stopPrefetching() {
@@ -2037,6 +2108,9 @@ struct PhotoGridView: View {
         let start = max(0, displayIndex - prefetchBuffer)
         let end = min(displayCount, displayIndex + prefetchBuffer + 1)
         guard start < end else { return }
+        // PhotoKit only knows the photos of this device.
+        let localRange = timeline.localRange(in: start..<end)
+        guard !localRange.isEmpty else { return }
 
         let targetSize = thumbnailTargetSize
         if let previousSize = lastPrefetchedTargetSize, previousSize != targetSize {
@@ -2045,7 +2119,7 @@ struct PhotoGridView: View {
         lastPrefetchedTargetSize = targetSize
 
         if currentFilter == .all {
-            let newRange = start..<end
+            let newRange = localRange
             let previousRange = lastPrefetchedRange
             guard previousRange != newRange else { return }
 
@@ -2075,7 +2149,7 @@ struct PhotoGridView: View {
         // For Favorites/album/not-uploaded views, neighboring display items can
         // be far apart in the full library. Preheat only those visible neighbors.
         guard filteredIndicesGeneration == photoLibraryManager.assetFetchGeneration else { return }
-        let assets = filteredIndices[start..<end].compactMap {
+        let assets = filteredIndices[localRange].compactMap {
             photoLibraryManager.asset(at: $0)
         }
         let currentIDs = Set(assets.map(\.localIdentifier))
@@ -2136,13 +2210,12 @@ struct PhotoGridView: View {
     /// Display indices come from the collection view's own hit testing.
     private func handleDragBegan(at idx: Int) {
         guard canSelectDisplayedPhotos, idx < displayCount else { return }
-        let actualIdx = resolveActualIndex(idx)
         
         dragState.baseSelection = selectedAssets
         dragState.anchorIndex = idx
         dragState.currentIndex = idx
         
-        if let id = assetForDisplay(at: actualIdx)?.localIdentifier {
+        if let id = localAsset(at: idx)?.localIdentifier {
             dragState.isDeselecting = selectedAssets.contains(id)
         }
         
@@ -2167,8 +2240,7 @@ struct PhotoGridView: View {
         
         var next = dragState.baseSelection
         for i in lo...hi {
-            let actual = resolveActualIndex(i)
-            guard let id = assetForDisplay(at: actual)?.localIdentifier else { continue }
+            guard let id = localAsset(at: i)?.localIdentifier else { continue }
             if dragState.isDeselecting {
                 next.remove(id)
             } else {
@@ -2328,6 +2400,7 @@ struct PhotoGridView: View {
             logInfo("Auto sync completed: \(syncResult.syncType), total: \(syncResult.totalAssets), upserted: \(syncResult.upsertedCount), deleted: \(syncResult.deletedCount)", category: .sync)
             
             hashManager.refreshStatusCache()
+            photoLibraryManager.refreshServerAssets()
             
         case .failure(let error):
             logError("Auto sync failed: \(error.localizedDescription)", category: .sync)
@@ -2337,6 +2410,15 @@ struct PhotoGridView: View {
 }
 
 // MARK: - PhotoGridItemView
+
+/// `Text` defers date formatting until assistive technology asks for it.
+@MainActor
+private func accessibilityTitle(isVideo: Bool, date: Date?) -> Text {
+    let kind = Text(verbatim: isVideo ? L10n.PhotoGrid.itemVideo : L10n.PhotoGrid.itemPhoto)
+    guard let date else { return kind }
+    let style = Date.FormatStyle(date: .long, time: .shortened).locale(LanguageManager.shared.locale)
+    return kind + Text(verbatim: ", ") + Text(date, format: style)
+}
 
 private enum GridCellEvent {
     case tap, longPress, appear, disappear
@@ -2365,13 +2447,9 @@ private struct PhotoGridItemView: View {
         asset.map { selectedAssets.contains($0.localIdentifier) } ?? false
     }
 
-    /// `Text` defers date formatting until assistive technology asks for it.
-    private var accessibilityTitle: Text {
+    private var title: Text {
         guard let asset else { return Text(verbatim: "") }
-        let kind = Text(verbatim: asset.mediaType == .video ? L10n.PhotoGrid.itemVideo : L10n.PhotoGrid.itemPhoto)
-        guard let date = asset.creationDate else { return kind }
-        let style = Date.FormatStyle(date: .long, time: .shortened).locale(LanguageManager.shared.locale)
-        return kind + Text(verbatim: ", ") + Text(date, format: style)
+        return accessibilityTitle(isVideo: asset.mediaType == .video, date: asset.creationDate)
     }
 
     private var accessibilityStatus: Text {
@@ -2400,7 +2478,7 @@ private struct PhotoGridItemView: View {
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityTitle)
+        .accessibilityLabel(title)
         .accessibilityValue(accessibilityStatus)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { onEvent(.tap) }

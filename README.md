@@ -63,7 +63,8 @@ At the moment, this is **not yet supported** by the official Immich iOS app.
   - Enables true background photo uploads
   - **Requires deploying [immich-proxy](immich-proxy/README.md)** - a proxy server that converts Apple background upload data to Immich-compatible multipart format
 - 🌐 **Browse photos on the Immich server**
-  - View the photos and videos on your server by month, next to your local library
+  - Photos and videos that are only on your server appear in the photo grid by date, marked with a cloud icon
+  - Swipe up on a photo to see its details
   - Requires Immich 3.0 or later
 
 ## Screenshots

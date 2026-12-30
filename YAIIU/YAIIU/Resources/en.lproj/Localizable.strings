@@ -5,7 +5,6 @@
 
 // MARK: - Tab Items
 "tab.photos" = "Photos";
-"tab.server" = "Server";
 "tab.upload" = "Upload";
 "tab.settings" = "Settings";
 
@@ -309,6 +308,7 @@
 "syncStatus.checking" = "Checking";
 "syncStatus.notUploaded" = "Not uploaded";
 "syncStatus.uploaded" = "Uploaded";
+"syncStatus.serverOnly" = "Only on the server";
 "syncStatus.error" = "Couldn't be checked";
 
 // MARK: - Shared Additions
@@ -351,6 +351,3 @@
 "photoDetail.loading" = "Loading";
 "photoDetail.loadFailed" = "Couldn't Load";
 "photoDetail.playLivePhoto" = "Play Live Photo";
-
-// MARK: - Server Library
-"remoteLibrary.empty.message" = "Photos and videos on your Immich server appear here.";

@@ -123,12 +123,43 @@ struct PhotoIdentifierList: RandomAccessCollection {
     }
 
     mutating func append(_ identifier: String) {
-        switch PhotoIdentifierKey(identifier) {
+        append(PhotoIdentifierKey(identifier))
+    }
+
+    mutating func append(_ key: PhotoIdentifierKey) {
+        switch key {
         case .compact(let uuid):
             uuids.append(uuid)
         case .verbatim(let identifier):
             verbatim[uuids.count] = identifier
             uuids.append(UUID(uuid: UUID_NULL))
         }
+    }
+}
+
+/// Photos added to and removed from the library between two fetches.
+struct PhotoOrderChange {
+    /// Positions before the change.
+    let removed: IndexSet
+    /// By position after the change.
+    let inserted: [Int: (identifier: String, creationDate: Date)]
+
+    func applied(to identifiers: PhotoIdentifierList, _ creationDates: [Date]) -> (PhotoIdentifierList, [Date]) {
+        let count = identifiers.count - removed.count + inserted.count
+        var newIdentifiers = PhotoIdentifierList()
+        var newDates: [Date] = []
+        newIdentifiers.reserveCapacity(count)
+        newDates.reserveCapacity(count)
+        var kept = identifiers.indices.lazy.filter { !removed.contains($0) }.makeIterator()
+        for position in 0..<max(0, count) {
+            if let photo = inserted[position] {
+                newIdentifiers.append(photo.identifier)
+                newDates.append(photo.creationDate)
+            } else if let index = kept.next() {
+                newIdentifiers.append(identifiers.key(at: index))
+                newDates.append(creationDates[index])
+            }
+        }
+        return (newIdentifiers, newDates)
     }
 }

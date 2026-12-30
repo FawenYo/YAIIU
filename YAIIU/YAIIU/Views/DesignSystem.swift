@@ -22,26 +22,6 @@ struct PrimaryButton: View {
     }
 }
 
-/// Round button over a full-screen photo or video.
-struct ViewerBarButton: View {
-    let title: String
-    let symbol: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .floatingCapsule()
-        .accessibilityLabel(title)
-    }
-}
-
 // MARK: - Setup Flow
 
 /// Shared frame of the setup steps. Content scrolls at large text sizes while
@@ -189,6 +169,11 @@ struct SettingsLabel: View {
 }
 
 // MARK: - Sync Status
+
+extension RemoteAsset {
+    /// Marks photos that are on the server but not on this device.
+    static let symbolName = "icloud.and.arrow.down"
+}
 
 extension PhotoSyncStatus {
     /// Each state has its own shape so it stays readable without color.

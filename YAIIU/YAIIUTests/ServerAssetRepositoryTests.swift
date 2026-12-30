@@ -739,6 +739,115 @@ final class ServerAssetRepositoryTests: XCTestCase {
         XCTAssertEqual(UploadRecordRepository(connection: upgraded).livePhotosMarkedVideoMissing(), [])
     }
 
+    private func serverId(_ number: Int) -> String { String(format: "00000000-0000-0000-0000-%012d", number) }
+
+    /// `second` is the capture time within one minute.
+    private func timelineRecord(
+        _ number: Int, second: Int, checksum: String? = nil, source: String? = nil, file: String = "IMG.HEIC",
+        type: String = "IMAGE", cloud: String? = nil, owner: String = "owner-1", visibility: String? = "timeline"
+    ) -> ServerAssetRecord {
+        var record = ServerAssetRecord(
+            immichId: serverId(number), checksum: checksum ?? "server-\(number)", sourceChecksum: source,
+            originalFilename: file, assetType: type,
+            updatedAt: String(format: "2026-12-01T00:00:%02d.250Z", second), iCloudId: cloud, ownerId: owner
+        )
+        if let visibility {
+            record.display = ServerAssetDisplay(
+                visibility: visibility, isFavorite: number == 6, width: 40, height: 30,
+                durationMilliseconds: type == "VIDEO" ? 1_500 : nil, imageVersion: Int64(-number)
+            )
+        }
+        return record
+    }
+
+    private func saveSyncedAccount(at date: Date = Date()) {
+        XCTAssertTrue(repository.saveSyncMetadata(
+            lastSyncTime: date, syncType: "full", userId: "owner-1", serverURL: "https://immich.example", totalAssets: 1
+        ))
+    }
+
+    func testServerOnlyAssetsLeaveOutWhatThisDeviceHas() throws {
+        execute("""
+            INSERT INTO hash_cache (asset_id, sha1_hash, raw_hash, calculated_at)
+            VALUES ('local-1', 'hash-1', NULL, 0), ('local-3', 'hash-3', NULL, 0), ('local-5', 'hash-5', 'raw-5', 0);
+            """)
+        uploadRepository.recordUploadedAsset(
+            localIdentifier: "local-4", resourceType: "primary", filename: "IMG.HEIC", immichId: serverId(4)
+        )
+        XCTAssertTrue(repository.saveServerAssets([
+            timelineRecord(1, second: 1, checksum: "hash-1", cloud: "THIS-PHONE:001:GUID-1"),
+            // An older version of the same iCloud photo, uploaded by another device.
+            timelineRecord(2, second: 2, cloud: "OTHER-PHONE:001:GUID-1"),
+            timelineRecord(3, second: 3, source: "hash-3"),
+            timelineRecord(4, second: 4),
+            timelineRecord(5, second: 5, checksum: "raw-5", file: "IMG.DNG"),
+            timelineRecord(6, second: 6, cloud: "OTHER-PHONE:001:GUID-6"),
+            timelineRecord(7, second: 6, file: "IMG.CR3"),
+            timelineRecord(8, second: 8, file: "IMG.cr3"),
+            timelineRecord(9, second: 9, file: "IMG.MOV", type: "VIDEO", visibility: "hidden"),
+            timelineRecord(10, second: 10, visibility: "archive"),
+            timelineRecord(11, second: 11, owner: "partner"),
+            timelineRecord(12, second: 12, file: "clip.mp4", type: "VIDEO"),
+            timelineRecord(13, second: 13, visibility: nil),
+        ]))
+        XCTAssertEqual(repository.serverOnlyAssets(syncedSince: nil), [], "no account has been synced yet")
+        let login = Date()
+        saveSyncedAccount(at: login)
+
+        let assets = try XCTUnwrap(repository.serverOnlyAssets(syncedSince: login))
+
+        XCTAssertEqual(assets.map(\.serverId), [serverId(12), serverId(8), serverId(6)])
+        XCTAssertEqual(assets.map(\.isVideo), [true, false, false])
+        XCTAssertEqual(assets.map(\.isFavorite), [false, false, true])
+        XCTAssertEqual(assets.map(\.duration), [1.5, 0, 0])
+        XCTAssertEqual(assets.map(\.imageVersion), [-12, -8, -6])
+        XCTAssertEqual(assets[0].width, 40)
+        XCTAssertEqual(assets[0].height, 30)
+        let captured = try Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse("2026-12-01T00:00:12.250Z")
+        XCTAssertEqual(assets[0].creationDate.timeIntervalSince(captured), 0, accuracy: 0.001)
+
+        // Until the new login has synced, the cache may hold another account.
+        XCTAssertEqual(repository.serverOnlyAssets(syncedSince: login.addingTimeInterval(1)), [])
+
+        // Deleting the photo from the device leaves only the server copy.
+        execute("DELETE FROM hash_cache WHERE asset_id = 'local-3';")
+        XCTAssertEqual(repository.serverOnlyAssets(syncedSince: nil)?.last?.serverId, serverId(3))
+    }
+
+    func testServerOnlyAssetsReadEveryPage() {
+        let count = 10_001
+        XCTAssertTrue(repository.saveServerAssets((1...count).map { timelineRecord($0, second: $0 % 60) }))
+        saveSyncedAccount()
+
+        let assets = repository.serverOnlyAssets(syncedSince: nil) ?? []
+
+        XCTAssertEqual(Set(assets.map(\.id)).count, count)
+        XCTAssertTrue(zip(assets, assets.dropFirst()).allSatisfy { $0.creationDate >= $1.creationDate })
+    }
+
+    func testUpgradeAsksForServerAssetsAgainToDescribeThem() {
+        saveSyncedAccount()
+        XCTAssertEqual(repository.getSyncMetadata()?.hasLivePhotoVideos, true)
+        execute("""
+            ALTER TABLE server_assets_cache DROP COLUMN visibility;
+            ALTER TABLE server_assets_cache DROP COLUMN is_favorite;
+            ALTER TABLE server_assets_cache DROP COLUMN width;
+            ALTER TABLE server_assets_cache DROP COLUMN height;
+            ALTER TABLE server_assets_cache DROP COLUMN duration_ms;
+            ALTER TABLE server_assets_cache DROP COLUMN image_version;
+            INSERT INTO server_assets_cache (immich_id, checksum, owner_id, updated_at, synced_at)
+            VALUES ('\(serverId(1))', 'sum', 'owner-1', '2026-12-01T00:00:00Z', 0);
+            PRAGMA user_version = 20;
+            """)
+        let upgraded = ServerAssetRepository(connection: SQLiteConnection.testing(databasePath: databaseURL.path))
+
+        XCTAssertEqual(upgraded.serverOnlyAssets(syncedSince: nil), [], "its visibility is not known yet")
+        XCTAssertEqual(upgraded.getSyncMetadata()?.hasLivePhotoVideos, false)
+
+        XCTAssertTrue(upgraded.saveServerAssets([timelineRecord(1, second: 1)], syncType: "delta"))
+        XCTAssertEqual(upgraded.serverOnlyAssets(syncedSince: nil)?.map(\.serverId), [serverId(1)])
+    }
+
     func testMetadataRetryInvalidatesOnlyRequestedLocalHashes() async {
         execute("""
             INSERT INTO hash_cache (asset_id, sha1_hash, calculated_at, checked_at)

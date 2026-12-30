@@ -2,6 +2,19 @@ import AVFoundation
 import ImageIO
 import UIKit
 
+/// The server and login used to load photos from the server.
+struct RemoteConnection {
+    let serverURL: String
+    let accessToken: String
+}
+
+extension SettingsManager {
+    /// Read for every request: the address changes with the Wi-Fi network.
+    var remoteConnection: RemoteConnection {
+        RemoteConnection(serverURL: activeServerURL, accessToken: apiKey)
+    }
+}
+
 /// Loads the server's rendered images. Decoded thumbnails stay in memory and
 /// downloaded files on disk until logout.
 @MainActor
@@ -99,7 +112,7 @@ final class RemoteImageLoader: NSObject, URLSessionTaskDelegate {
     /// Streams with a cookie because AVFoundation has no public option for an
     /// Authorization header. The server accepts the login in either form.
     func videoAsset(for asset: RemoteAsset, connection: RemoteConnection) -> AVURLAsset? {
-        guard let url = URL(string: "\(connection.serverURL)/api/assets/\(asset.id)/video/playback"),
+        guard let url = URL(string: "\(connection.serverURL)/api/assets/\(asset.serverId)/video/playback"),
               let host = url.host(),
               let cookie = HTTPCookie(properties: [
                   .name: "immich_access_token",
@@ -156,19 +169,19 @@ final class RemoteImageLoader: NSObject, URLSessionTaskDelegate {
     // MARK: - Helpers
 
     private static func thumbnailKey(_ asset: RemoteAsset) -> NSString {
-        "\(asset.id)_\(asset.thumbhash ?? "")" as NSString
+        "\(asset.serverId)_\(asset.imageVersion)" as NSString
     }
 
-    /// The thumbhash makes the address change with the picture, so an edited photo
+    /// The version makes the address change with the picture, so an edited photo
     /// is never answered from the disk cache.
     private static func imageURL(for asset: RemoteAsset, size: Size, serverURL: String) throws -> URL {
-        guard var components = URLComponents(string: "\(serverURL)/api/assets/\(asset.id)/thumbnail") else {
+        guard var components = URLComponents(string: "\(serverURL)/api/assets/\(asset.serverId)/thumbnail") else {
             throw ImmichAPIError.invalidURL
         }
-        components.queryItems = [URLQueryItem(name: "size", value: size.rawValue)]
-        if let thumbhash = asset.thumbhash {
-            components.queryItems?.append(URLQueryItem(name: "c", value: thumbhash))
-        }
+        components.queryItems = [
+            URLQueryItem(name: "size", value: size.rawValue),
+            URLQueryItem(name: "c", value: String(asset.imageVersion))
+        ]
         guard let url = components.url else { throw ImmichAPIError.invalidURL }
         return url
     }

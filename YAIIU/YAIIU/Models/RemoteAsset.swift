@@ -1,82 +1,58 @@
 import Foundation
 
-/// One month of the server timeline. The server reports the size of every month
-/// up front and returns a month's assets separately.
-struct RemoteTimelineBucket: Decodable, Equatable {
-    /// Sent back to the server unchanged to request the month's assets.
-    let timeBucket: String
-    let count: Int
-
-    /// First day of the month as midnight UTC.
-    var month: Date? { RemoteAsset.utcDate(from: String(timeBucket.prefix(10)) + "T00:00:00") }
-}
-
-/// An asset on the Immich server, as listed in its timeline.
-struct RemoteAsset: Identifiable, Equatable {
-    let id: String
-    let isImage: Bool
+/// A photo or video that is only on the Immich server. Kept small because the
+/// grid holds all of them at once.
+struct RemoteAsset: Identifiable, Hashable {
+    let id: UUID
+    let creationDate: Date
+    /// Zero when the server could not measure the file.
+    let width: Int32
+    let height: Int32
+    let durationMilliseconds: Int32
+    let isVideo: Bool
     let isFavorite: Bool
-    /// Width divided by height.
-    let ratio: Double
     /// Changes when the server renders new thumbnails, for example after an edit.
-    let thumbhash: String?
-    let durationMilliseconds: Int?
-    /// Parsed on demand; a month can hold thousands of assets.
-    let fileCreatedAt: String
-    let localOffsetHours: Double
+    let imageVersion: Int64
 
-    /// Capture time on the photographer's clock. Format it in UTC.
-    var localCaptureDate: Date? {
-        Self.utcDate(from: fileCreatedAt)?.addingTimeInterval(localOffsetHours * 3600)
-    }
+    var duration: TimeInterval { TimeInterval(durationMilliseconds) / 1000 }
 
-    /// The server sends UTC with or without fractional seconds and a zone suffix.
-    static func utcDate(from string: String) -> Date? {
-        try? Date.ISO8601FormatStyle().parse(string.prefix(19) + "Z")
-    }
+    /// Immich writes its IDs in lowercase.
+    var serverId: String { id.uuidString.lowercased() }
 }
 
-/// The server sends a month as parallel arrays, one per property.
-struct RemoteTimelineBucketAssets: Decodable {
-    let assets: [RemoteAsset]
-
-    private enum CodingKeys: String, CodingKey {
-        case id, isImage, isFavorite, ratio, thumbhash, duration, fileCreatedAt, localOffsetHours
+/// What the info panel shows about an asset on the server.
+struct RemoteAssetDetails: Decodable {
+    struct Exif: Decodable {
+        let make: String?
+        let model: String?
+        let lensModel: String?
+        let fNumber: Double?
+        let focalLength: Double?
+        let iso: Int?
+        /// Seconds, written like "1/120".
+        let exposureTime: String?
+        let latitude: Double?
+        let longitude: Double?
+        let fileSizeInByte: Int64?
     }
 
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        let ids = try container.decode([String].self, forKey: .id)
+    let originalFileName: String
+    let exifInfo: Exif?
+}
 
-        func column<Value: Decodable>(_ key: CodingKeys) throws -> [Value] {
-            let values = try container.decode([Value].self, forKey: key)
-            guard values.count == ids.count else {
-                throw DecodingError.dataCorruptedError(
-                    forKey: key, in: container, debugDescription: "Expected \(ids.count) values, got \(values.count)"
-                )
-            }
-            return values
+/// 64-bit FNV-1a. Unlike `Hasher` it gives the same value in every launch.
+enum StableDigest {
+    static func of(_ text: UnsafePointer<UInt8>) -> UInt64 {
+        var digest: UInt64 = 0xcbf2_9ce4_8422_2325
+        var next = text
+        while next.pointee != 0 {
+            digest = (digest ^ UInt64(next.pointee)) &* 0x100_0000_01b3
+            next += 1
         }
+        return digest
+    }
 
-        let isImage: [Bool] = try column(.isImage)
-        let isFavorite: [Bool] = try column(.isFavorite)
-        let ratio: [Double] = try column(.ratio)
-        let thumbhash: [String?] = try column(.thumbhash)
-        let duration: [Int?] = try column(.duration)
-        let fileCreatedAt: [String] = try column(.fileCreatedAt)
-        let localOffsetHours: [Double] = try column(.localOffsetHours)
-
-        assets = ids.indices.map { index in
-            RemoteAsset(
-                id: ids[index],
-                isImage: isImage[index],
-                isFavorite: isFavorite[index],
-                ratio: ratio[index],
-                thumbhash: thumbhash[index],
-                durationMilliseconds: duration[index],
-                fileCreatedAt: fileCreatedAt[index],
-                localOffsetHours: localOffsetHours[index]
-            )
-        }
+    static func of(_ text: String) -> UInt64 {
+        text.utf8CString.withUnsafeBytes { of($0.assumingMemoryBound(to: UInt8.self).baseAddress!) }
     }
 }

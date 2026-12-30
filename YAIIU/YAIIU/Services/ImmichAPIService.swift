@@ -835,36 +835,11 @@ class ImmichAPIService: NSObject {
         }
     }
 
-    // MARK: - Timeline
-
-    /// Months of the user's own timeline, newest first, with their asset counts.
-    func fetchTimelineBuckets(serverURL: String, apiKey: String) async throws -> [RemoteTimelineBucket] {
-        try await fetchTimeline(path: "buckets", query: [], serverURL: serverURL, apiKey: apiKey)
-    }
-
-    func fetchTimelineAssets(timeBucket: String, serverURL: String, apiKey: String) async throws -> [RemoteAsset] {
-        let bucket: RemoteTimelineBucketAssets = try await fetchTimeline(
-            path: "bucket",
-            query: [URLQueryItem(name: "timeBucket", value: timeBucket)],
-            serverURL: serverURL,
-            apiKey: apiKey
-        )
-        return bucket.assets
-    }
-
-    private func fetchTimeline<Response: Decodable>(
-        path: String, query: [URLQueryItem], serverURL: String, apiKey: String
-    ) async throws -> Response {
-        guard var components = URLComponents(string: "\(serverURL)/api/timeline/\(path)") else {
+    /// File name, EXIF and place of one asset, for the info panel.
+    func fetchAssetDetails(assetId: String, serverURL: String, apiKey: String) async throws -> RemoteAssetDetails {
+        guard let url = URL(string: "\(serverURL)/api/assets/\(assetId)") else {
             throw ImmichAPIError.invalidURL
         }
-        // Without withStacked the server lists every photo of a stack.
-        components.queryItems = query + [
-            URLQueryItem(name: "visibility", value: "timeline"),
-            URLQueryItem(name: "order", value: "desc")
-        ]
-        guard let url = components.url else { throw ImmichAPIError.invalidURL }
-
         var request = URLRequest(url: url)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
@@ -872,7 +847,7 @@ class ImmichAPIService: NSObject {
 
         let (data, response) = try await URLSession.shared.data(for: request)
         try validateResponse(response, data: data, expectedStatusCodes: [200])
-        return try JSONDecoder().decode(Response.self, from: data)
+        return try JSONDecoder().decode(RemoteAssetDetails.self, from: data)
     }
 
     /// Streams AssetsV2 events and hands them to `onBatch` in chunks of at most
@@ -1191,7 +1166,16 @@ class ImmichAPIService: NSObject {
                     type: entityData["type"] as? String,
                     ownerId: ownerId,
                     deletedAt: entityData["deletedAt"] as? String,
-                    livePhotoVideoId: entityData["livePhotoVideoId"] as? String
+                    livePhotoVideoId: entityData["livePhotoVideoId"] as? String,
+                    display: ServerAssetDisplay(
+                        visibility: entityData["visibility"] as? String,
+                        isFavorite: entityData["isFavorite"] as? Bool ?? false,
+                        width: entityData["width"] as? Int,
+                        height: entityData["height"] as? Int,
+                        durationMilliseconds: entityData["duration"] as? Int,
+                        imageVersion: (entityData["thumbhash"] as? String)
+                            .map { Int64(bitPattern: StableDigest.of($0)) }
+                    )
                 ))
                 collectLatestAck(from: object, into: &acksByType)
             case "AssetDeleteV1":
@@ -1404,6 +1388,7 @@ struct StreamAsset {
     /// Set for AssetDeleteV1 delete events, which only carry the asset id.
     let deleteEvent: Bool
     let livePhotoVideoId: String?
+    let display: ServerAssetDisplay?
 
     init(
         id: String,
@@ -1414,7 +1399,8 @@ struct StreamAsset {
         ownerId: String?,
         deletedAt: String?,
         deleteEvent: Bool = false,
-        livePhotoVideoId: String? = nil
+        livePhotoVideoId: String? = nil,
+        display: ServerAssetDisplay? = nil
     ) {
         self.id = id
         self.checksum = checksum
@@ -1425,6 +1411,7 @@ struct StreamAsset {
         self.deletedAt = deletedAt
         self.deleteEvent = deleteEvent
         self.livePhotoVideoId = livePhotoVideoId
+        self.display = display
     }
 
     var isDeleted: Bool { deleteEvent || deletedAt != nil }

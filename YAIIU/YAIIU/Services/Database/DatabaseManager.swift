@@ -438,6 +438,10 @@ final class DatabaseManager {
         serverRepo.sourceChecksums(for: immichIds)
     }
     
+    func serverOnlyAssets(syncedSince login: Date?) -> [RemoteAsset]? {
+        serverRepo.serverOnlyAssets(syncedSince: login)
+    }
+    
     func getServerAssetsCacheCount() -> Int {
         serverRepo.getServerAssetsCacheCount()
     }

@@ -6,7 +6,6 @@ enum UserFacingError {
     enum Context {
         case login
         case upload
-        case browse
     }
 
     static func message(for error: Error, context: Context) -> String {
@@ -31,7 +30,7 @@ enum UserFacingError {
         switch (statusCode, context) {
         case (400, .login), (401, .login):
             return L10n.Errors.credentials
-        case (401, _):
+        case (401, .upload):
             return L10n.Errors.sessionExpired
         case (404, .login), (405, .login):
             return L10n.Errors.notImmich

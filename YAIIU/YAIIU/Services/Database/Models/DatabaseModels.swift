@@ -32,6 +32,7 @@ struct ServerAssetRecord {
     let iCloudId: String?
     let ownerId: String?
     var livePhotoVideoId: String?
+    var display: ServerAssetDisplay?
 
     init(immichId: String, checksum: String, sourceChecksum: String? = nil, originalFilename: String? = nil, assetType: String? = nil, updatedAt: String? = nil, iCloudId: String? = nil, ownerId: String? = nil) {
         self.immichId = immichId
@@ -43,6 +44,18 @@ struct ServerAssetRecord {
         self.iCloudId = iCloudId
         self.ownerId = ownerId
     }
+}
+
+/// What the photo grid needs to show an asset that is only on the server.
+struct ServerAssetDisplay: Equatable {
+    /// "timeline", "archive", "hidden" (a Live Photo's video) or "locked".
+    var visibility: String?
+    var isFavorite = false
+    var width: Int?
+    var height: Int?
+    var durationMilliseconds: Int?
+    /// Changes when the server renders new thumbnails, for example after an edit.
+    var imageVersion: Int64?
 }
 
 struct VersionedServerChecksum: Equatable {
@@ -76,8 +89,9 @@ struct SyncMetadata {
     let serverURL: String?
     let totalAssets: Int
     let lastAck: String?
-    /// False while the cache holds assets from before schema version 20, whose
-    /// missing `live_photo_video_id` does not mean that there is no video.
+    /// False while the cache holds assets from before schema version 21: they
+    /// lack display columns, and before version 20 a missing
+    /// `live_photo_video_id` does not mean that there is no video.
     var hasLivePhotoVideos = true
 }
 

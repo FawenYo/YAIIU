@@ -5,7 +5,6 @@
 
 // MARK: - Tab Items
 "tab.photos" = "사진";
-"tab.server" = "서버";
 "tab.upload" = "업로드";
 "tab.settings" = "설정";
 
@@ -308,6 +307,7 @@
 "syncStatus.checking" = "확인 중";
 "syncStatus.notUploaded" = "업로드되지 않음";
 "syncStatus.uploaded" = "업로드됨";
+"syncStatus.serverOnly" = "서버에만 있음";
 "syncStatus.error" = "확인할 수 없음";
 
 // MARK: - Shared Additions
@@ -350,6 +350,3 @@
 "photoDetail.loading" = "불러오는 중";
 "photoDetail.loadFailed" = "불러올 수 없음";
 "photoDetail.playLivePhoto" = "Live Photo 재생";
-
-// MARK: - Server Library
-"remoteLibrary.empty.message" = "Immich 서버에 있는 사진과 비디오가 여기에 표시됩니다.";

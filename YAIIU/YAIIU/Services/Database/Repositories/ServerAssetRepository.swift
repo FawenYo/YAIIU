@@ -25,8 +25,9 @@ final class ServerAssetRepository {
             
             let sql = """
             INSERT INTO server_assets_cache
-            (immich_id, checksum, source_checksum, original_filename, asset_type, updated_at, synced_at, icloud_id, owner_id, live_photo_video_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (immich_id, checksum, source_checksum, original_filename, asset_type, updated_at, synced_at, icloud_id, owner_id, live_photo_video_id,
+             visibility, is_favorite, width, height, duration_ms, image_version)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(immich_id) DO UPDATE SET
                 checksum = excluded.checksum,
                 source_checksum = COALESCE(excluded.source_checksum, server_assets_cache.source_checksum),
@@ -36,7 +37,13 @@ final class ServerAssetRepository {
                 synced_at = excluded.synced_at,
                 icloud_id = COALESCE(excluded.icloud_id, server_assets_cache.icloud_id),
                 owner_id = COALESCE(excluded.owner_id, server_assets_cache.owner_id),
-                live_photo_video_id = excluded.live_photo_video_id;
+                live_photo_video_id = excluded.live_photo_video_id,
+                visibility = excluded.visibility,
+                is_favorite = excluded.is_favorite,
+                width = excluded.width,
+                height = excluded.height,
+                duration_ms = excluded.duration_ms,
+                image_version = excluded.image_version;
             """
             
             var statement: OpaquePointer?
@@ -96,6 +103,19 @@ final class ServerAssetRepository {
                         sqlite3_bind_text(statement, 10, (videoId as NSString).utf8String, -1, nil)
                     } else {
                         sqlite3_bind_null(statement, 10)
+                    }
+
+                    // Unbound parameters are NULL.
+                    if let display = asset.display {
+                        if let visibility = display.visibility {
+                            sqlite3_bind_text(statement, 11, (visibility as NSString).utf8String, -1, nil)
+                        }
+                        sqlite3_bind_int(statement, 12, display.isFavorite ? 1 : 0)
+                        let numbers = [display.width, display.height, display.durationMilliseconds]
+                        for (index, number) in numbers.enumerated() {
+                            if let number { sqlite3_bind_int64(statement, Int32(13 + index), Int64(number)) }
+                        }
+                        if let version = display.imageVersion { sqlite3_bind_int64(statement, 16, version) }
                     }
                     return sqlite3_step(statement) == SQLITE_DONE
                 }
@@ -708,6 +728,130 @@ final class ServerAssetRepository {
         return hasCache
     }
     
+    // MARK: - Photos Only on the Server
+
+    /// Assets of the synced account's timeline that no photo on this device
+    /// stands for, newest first; nil when the database could not be read.
+    /// Before the first sync after `login` the cache can belong to the previous account.
+    func serverOnlyAssets(syncedSince login: Date?) -> [RemoteAsset]? {
+        guard let metadata = getSyncMetadata(), let ownerId = metadata.userId else { return [] }
+        if let login, metadata.lastSyncTime.map({ $0 < login }) ?? true { return [] }
+
+        // Digests instead of strings: a large library has hundreds of thousands.
+        var localHashes = Set<UInt64>()
+        guard readInPages("SELECT id, sha1_hash, raw_hash FROM hash_cache WHERE id > ? ORDER BY id LIMIT ?;", row: { row in
+            for column in [Int32(1), 2] {
+                if let hash = sqlite3_column_text(row, column) { localHashes.insert(StableDigest.of(hash)) }
+            }
+        }) else { return nil }
+
+        struct Candidate {
+            let asset: RemoteAsset
+            let cloudItem: UInt64?
+            /// Set only for RAW files.
+            let rawCaptureTime: UInt64?
+        }
+        var candidates: [Candidate] = []
+        /// iCloud items that are on this device: other versions and the RAW of a
+        /// photo are the same item.
+        var localCloudItems = Set<UInt64>()
+        var photoCaptureTimes = Set<UInt64>()
+        let sql = """
+            SELECT id, immich_id, checksum, source_checksum, \(DatabaseSchema.iCloudGuid), original_filename,
+                   asset_type, updated_at, (julianday(updated_at) - 2440587.5) * 86400.0,
+                   width, height, duration_ms, is_favorite, image_version,
+                   EXISTS (SELECT 1 FROM uploaded_assets u WHERE u.immich_id = s.immich_id)
+            FROM server_assets_cache s
+            WHERE id > ? AND visibility = 'timeline' AND owner_id = ?3
+            ORDER BY id LIMIT ?2;
+            """
+        guard readInPages(sql, ownerId: ownerId, row: { row in
+            guard let idText = sqlite3_column_text(row, 1), let captureTime = sqlite3_column_text(row, 7),
+                  sqlite3_column_type(row, 8) != SQLITE_NULL else { return }
+            let isVideo = sqlite3_column_text(row, 6).map { String(cString: $0) } == "VIDEO"
+            let fileExtension = sqlite3_column_text(row, 5)
+                .map { (String(cString: $0) as NSString).pathExtension.lowercased() } ?? ""
+            let isRAW = HashService.rawIdentifiers.contains(fileExtension)
+            if !isVideo && !isRAW { photoCaptureTimes.insert(StableDigest.of(captureTime)) }
+
+            let cloudItem = sqlite3_column_text(row, 4).flatMap { $0.pointee == 0 ? nil : StableDigest.of($0) }
+            let isOnDevice = sqlite3_column_int(row, 14) != 0 || [Int32(2), 3].contains { column in
+                sqlite3_column_text(row, column).map { localHashes.contains(StableDigest.of($0)) } ?? false
+            }
+            if isOnDevice {
+                if let cloudItem { localCloudItems.insert(cloudItem) }
+                return
+            }
+            guard let id = UUID(uuidString: String(cString: idText)) else { return }
+            candidates.append(Candidate(
+                asset: RemoteAsset(
+                    id: id,
+                    creationDate: Date(timeIntervalSince1970: sqlite3_column_double(row, 8)),
+                    width: sqlite3_column_int(row, 9),
+                    height: sqlite3_column_int(row, 10),
+                    durationMilliseconds: sqlite3_column_int(row, 11),
+                    isVideo: isVideo,
+                    isFavorite: sqlite3_column_int(row, 12) != 0,
+                    imageVersion: sqlite3_column_int64(row, 13)
+                ),
+                cloudItem: cloudItem,
+                rawCaptureTime: isRAW ? StableDigest.of(captureTime) : nil
+            ))
+        }) else { return nil }
+
+        return candidates
+            .filter { candidate in
+                // The camera writes a RAW and its JPEG with one capture time.
+                candidate.cloudItem.map { !localCloudItems.contains($0) } ?? true
+                    && candidate.rawCaptureTime.map { !photoCaptureTimes.contains($0) } ?? true
+            }
+            .map(\.asset)
+            .sorted {
+                $0.creationDate == $1.creationDate
+                    ? $0.id.uuidString < $1.id.uuidString : $0.creationDate > $1.creationDate
+            }
+    }
+
+    /// Reads a table by ascending id, one page per turn of the database queue, so
+    /// the main thread never waits for a whole-table scan. The statement's first
+    /// parameter is the last id read and the second the page size.
+    private func readInPages(_ sql: String, ownerId: String? = nil, row: (OpaquePointer?) -> Void) -> Bool {
+        let pageSize: Int32 = 5_000
+        var lastId: Int64 = 0
+        connection.ensureInitialized()
+        while true {
+            let rowCount: Int32? = connection.dbQueue.sync {
+                var statement: OpaquePointer?
+                defer { sqlite3_finalize(statement) }
+                guard sqlite3_prepare_v2(connection.db, sql, -1, &statement, nil) == SQLITE_OK else { return nil }
+                sqlite3_bind_int64(statement, 1, lastId)
+                sqlite3_bind_int(statement, 2, pageSize)
+                if let ownerId {
+                    let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+                    sqlite3_bind_text(statement, 3, ownerId, -1, transient)
+                }
+                var count: Int32 = 0
+                while true {
+                    switch sqlite3_step(statement) {
+                    case SQLITE_ROW:
+                        lastId = sqlite3_column_int64(statement, 0)
+                        autoreleasepool { row(statement) }
+                        count += 1
+                    case SQLITE_DONE:
+                        return count
+                    default:
+                        return nil
+                    }
+                }
+            }
+            guard let rowCount else {
+                logError("Failed to read server-only photos: \(connection.lastErrorMessage)", category: .database)
+                return false
+            }
+            if rowCount < pageSize { return true }
+        }
+    }
+
     // MARK: - Clear Methods
     
     @discardableResult

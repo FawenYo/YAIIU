@@ -146,7 +146,6 @@ enum L10n {
     // MARK: - Tab Items
     enum Tab {
         static var photos: String { "tab.photos".localized }
-        static var server: String { "tab.server".localized }
         static var upload: String { "tab.upload".localized }
         static var settings: String { "tab.settings".localized }
     }
@@ -517,11 +516,6 @@ enum L10n {
         static var playLivePhoto: String { "photoDetail.playLivePhoto".localized }
     }
     
-    // MARK: - Server Library
-    enum RemoteLibrary {
-        static var emptyMessage: String { "remoteLibrary.empty.message".localized }
-    }
-    
     // MARK: - Friendly Errors
     enum Errors {
         static var offline: String { "errors.offline".localized }
@@ -544,6 +538,7 @@ enum L10n {
         static var checking: String { "syncStatus.checking".localized }
         static var notUploaded: String { "syncStatus.notUploaded".localized }
         static var uploaded: String { "syncStatus.uploaded".localized }
+        static var serverOnly: String { "syncStatus.serverOnly".localized }
         static var error: String { "syncStatus.error".localized }
     }
 

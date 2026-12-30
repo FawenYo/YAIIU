@@ -6,7 +6,7 @@ import SQLite3
 /// that only launches the extension still reaches the current schema.
 /// Migration steps are append-only.
 enum DatabaseSchema {
-    static let version = 20
+    static let version = 21
 
     /// SQL for the iCloud GUID in `icloud_id`: the text after its last colon,
     /// as in `ICloudChecksumReuse.cloudGuid(of:)`. idx_server_cache_icloud_guid
@@ -70,6 +70,7 @@ enum DatabaseSchema {
             if currentVersion < 18 { migrateToV18() }
             if currentVersion < 19 { migrateToV19() }
             if currentVersion < 20 { migrateToV20() }
+            if currentVersion < 21 { migrateToV21() }
 
             guard hasSchemaColumnsForCurrentVersion() else {
                 log(.error, "Database migration incomplete; retaining schema version \(currentVersion)")
@@ -391,9 +392,24 @@ enum DatabaseSchema {
             addColumnIfMissing("hash_cache", "live_video_missing", "INTEGER NOT NULL DEFAULT 0")
         }
 
+        /// Version 21: what the grid needs to show a photo that is only on the
+        /// server. Clearing has_live_photo_videos makes the next sync receive
+        /// every asset again, which fills the new columns.
+        private func migrateToV21() {
+            log(.info, "Migrating database to version 21: describing server assets for the photo grid")
+            addColumnIfMissing("server_assets_cache", "visibility", "TEXT")
+            addColumnIfMissing("server_assets_cache", "is_favorite", "INTEGER")
+            addColumnIfMissing("server_assets_cache", "width", "INTEGER")
+            addColumnIfMissing("server_assets_cache", "height", "INTEGER")
+            addColumnIfMissing("server_assets_cache", "duration_ms", "INTEGER")
+            addColumnIfMissing("server_assets_cache", "image_version", "INTEGER")
+            execute("UPDATE sync_metadata SET has_live_photo_videos = 0;")
+        }
+
         private func hasSchemaColumnsForCurrentVersion() -> Bool {
             ["last_ack", "server_url", "has_live_photo_videos"].allSatisfy(tableColumns("sync_metadata").contains)
-                && ["source_checksum", "adjustment_version", "live_photo_video_id"]
+                && ["source_checksum", "adjustment_version", "live_photo_video_id", "visibility", "is_favorite",
+                    "width", "height", "duration_ms", "image_version"]
                     .allSatisfy(tableColumns("server_assets_cache").contains)
                 && ["asset_adjustment_version", "live_video_missing"].allSatisfy(tableColumns("hash_cache").contains)
                 && tableColumns("uploaded_assets").contains("asset_adjustment_version")
