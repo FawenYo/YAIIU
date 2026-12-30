@@ -52,6 +52,12 @@ struct MainTabView: View {
                 }
                 .tag(0)
             
+            RemoteLibraryView()
+                .tabItem {
+                    Label(L10n.Tab.server, systemImage: "cloud")
+                }
+                .tag(3)
+            
             UploadProgressView()
                 .tabItem {
                     Label(L10n.Tab.upload, systemImage: "arrow.up.circle")

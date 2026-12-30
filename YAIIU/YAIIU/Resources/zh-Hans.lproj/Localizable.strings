@@ -5,6 +5,7 @@
 
 // MARK: - Tab Items
 "tab.photos" = "照片";
+"tab.server" = "服务器";
 "tab.upload" = "上传";
 "tab.settings" = "设置";
 
@@ -349,3 +350,6 @@
 "photoDetail.loading" = "正在载入";
 "photoDetail.loadFailed" = "无法载入";
 "photoDetail.playLivePhoto" = "播放实况照片";
+
+// MARK: - Server Library
+"remoteLibrary.empty.message" = "Immich 服务器上的照片和视频会显示在这里。";

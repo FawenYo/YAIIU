@@ -5,6 +5,7 @@
 
 // MARK: - Tab Items
 "tab.photos" = "Fotos";
+"tab.server" = "Server";
 "tab.upload" = "Hochladen";
 "tab.settings" = "Einstellungen";
 
@@ -349,3 +350,6 @@
 "photoDetail.loading" = "Wird geladen";
 "photoDetail.loadFailed" = "Laden nicht möglich";
 "photoDetail.playLivePhoto" = "Live Photo abspielen";
+
+// MARK: - Server Library
+"remoteLibrary.empty.message" = "Fotos und Videos auf deinem Immich-Server erscheinen hier.";

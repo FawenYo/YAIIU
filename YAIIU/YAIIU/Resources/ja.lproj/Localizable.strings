@@ -5,6 +5,7 @@
 
 // MARK: - Tab Items
 "tab.photos" = "写真";
+"tab.server" = "サーバー";
 "tab.upload" = "アップロード";
 "tab.settings" = "設定";
 
@@ -349,3 +350,6 @@
 "photoDetail.loading" = "読み込み中";
 "photoDetail.loadFailed" = "読み込めませんでした";
 "photoDetail.playLivePhoto" = "Live Photosを再生";
+
+// MARK: - Server Library
+"remoteLibrary.empty.message" = "Immichサーバー上の写真とビデオがここに表示されます。";

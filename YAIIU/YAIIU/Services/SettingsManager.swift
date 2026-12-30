@@ -241,6 +241,7 @@ class SettingsManager: ObservableObject {
     func logout() {
         logInfo("Auth logout: explicitly invoked", category: .app)
         AlbumSyncService.invalidateInFlightSync()
+        RemoteImageLoader.shared.removeAll()
         self.serverURL = ""
         self.internalServerURL = ""
         self.internalNetworkSSID = ""

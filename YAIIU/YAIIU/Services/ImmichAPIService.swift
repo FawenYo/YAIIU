@@ -745,7 +745,7 @@ class ImmichAPIService: NSObject {
         request.timeoutInterval = 30
 
         let (data, response) = try await URLSession.shared.data(for: request)
-        try validateAlbumResponse(response, data: data, expectedStatusCodes: [200])
+        try validateResponse(response, data: data, expectedStatusCodes: [200])
         return try JSONDecoder().decode([ImmichAlbum].self, from: data)
     }
 
@@ -763,7 +763,7 @@ class ImmichAPIService: NSObject {
         request.httpBody = try JSONSerialization.data(withJSONObject: ["albumName": name])
 
         let (data, response) = try await URLSession.shared.data(for: request)
-        try validateAlbumResponse(response, data: data, expectedStatusCodes: [201])
+        try validateResponse(response, data: data, expectedStatusCodes: [201])
         return try JSONDecoder().decode(ImmichAlbum.self, from: data)
     }
 
@@ -782,7 +782,7 @@ class ImmichAPIService: NSObject {
         request.httpBody = try JSONSerialization.data(withJSONObject: ["ids": assetIds])
 
         let (data, response) = try await URLSession.shared.data(for: request)
-        try validateAlbumResponse(response, data: data, expectedStatusCodes: [200])
+        try validateResponse(response, data: data, expectedStatusCodes: [200])
         struct MembershipResult: Decodable {
             let id: String
             let success: Bool
@@ -825,7 +825,7 @@ class ImmichAPIService: NSObject {
         return rejected
     }
 
-    private func validateAlbumResponse(_ response: URLResponse, data: Data, expectedStatusCodes: Set<Int>) throws {
+    private func validateResponse(_ response: URLResponse, data: Data, expectedStatusCodes: Set<Int>) throws {
         guard let httpResponse = response as? HTTPURLResponse else {
             throw ImmichAPIError.invalidResponse
         }
@@ -833,6 +833,46 @@ class ImmichAPIService: NSObject {
             let message = String(data: data, encoding: .utf8) ?? "Unknown error"
             throw ImmichAPIError.serverError(statusCode: httpResponse.statusCode, message: message)
         }
+    }
+
+    // MARK: - Timeline
+
+    /// Months of the user's own timeline, newest first, with their asset counts.
+    func fetchTimelineBuckets(serverURL: String, apiKey: String) async throws -> [RemoteTimelineBucket] {
+        try await fetchTimeline(path: "buckets", query: [], serverURL: serverURL, apiKey: apiKey)
+    }
+
+    func fetchTimelineAssets(timeBucket: String, serverURL: String, apiKey: String) async throws -> [RemoteAsset] {
+        let bucket: RemoteTimelineBucketAssets = try await fetchTimeline(
+            path: "bucket",
+            query: [URLQueryItem(name: "timeBucket", value: timeBucket)],
+            serverURL: serverURL,
+            apiKey: apiKey
+        )
+        return bucket.assets
+    }
+
+    private func fetchTimeline<Response: Decodable>(
+        path: String, query: [URLQueryItem], serverURL: String, apiKey: String
+    ) async throws -> Response {
+        guard var components = URLComponents(string: "\(serverURL)/api/timeline/\(path)") else {
+            throw ImmichAPIError.invalidURL
+        }
+        // Without withStacked the server lists every photo of a stack.
+        components.queryItems = query + [
+            URLQueryItem(name: "visibility", value: "timeline"),
+            URLQueryItem(name: "order", value: "desc")
+        ]
+        guard let url = components.url else { throw ImmichAPIError.invalidURL }
+
+        var request = URLRequest(url: url)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = 30
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        try validateResponse(response, data: data, expectedStatusCodes: [200])
+        return try JSONDecoder().decode(Response.self, from: data)
     }
 
     /// Streams AssetsV2 events and hands them to `onBatch` in chunks of at most

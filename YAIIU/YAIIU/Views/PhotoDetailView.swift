@@ -90,6 +90,8 @@ final class ZoomableScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRec
     
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === interactivePanGesture {
+            // Without a handler the drag belongs to an enclosing pager.
+            guard onDragChanged != nil else { return false }
             if zoomScale <= 1.0 { return true }
             guard interactivePanGesture.numberOfTouches == 1 else { return false }
             return canPage(draggingWith: interactivePanGesture.velocity(in: self))
@@ -332,6 +334,11 @@ final class VideoPlayerUIView: UIView {
         addGestureRecognizer(interactivePanGesture)
     }
     
+    /// Without a handler the drag belongs to an enclosing pager.
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        gestureRecognizer !== interactivePanGesture || onDragChanged != nil
+    }
+
     @objc private func handleTap() {
         onTap?()
     }
@@ -1518,15 +1525,15 @@ struct PhotoDetailView: View {
         VStack {
             // Leading edge: a portrait video has its own controls on the trailing edge.
             HStack(spacing: 10) {
-                topBarButton(L10n.PhotoDetail.close, symbol: "xmark", action: dismissViewer)
-                topBarButton(L10n.PhotoDetail.info, symbol: "info") {
+                ViewerBarButton(title: L10n.PhotoDetail.close, symbol: "xmark", action: dismissViewer)
+                ViewerBarButton(title: L10n.PhotoDetail.info, symbol: "info") {
                     withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
                         infoPanelProgress = isInfoPanelVisible ? 0 : 1
                     }
                 }
                 Spacer()
                 if currentAsset?.playbackStyle == .livePhoto {
-                    topBarButton(L10n.PhotoDetail.playLivePhoto, symbol: "livephoto", action: playLivePhoto)
+                    ViewerBarButton(title: L10n.PhotoDetail.playLivePhoto, symbol: "livephoto", action: playLivePhoto)
                 }
             }
             .padding(.horizontal, 16)
@@ -1538,19 +1545,6 @@ struct PhotoDetailView: View {
         .allowsHitTesting(isChromeVisible)
     }
 
-    private func topBarButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .floatingCapsule()
-        .accessibilityLabel(title)
-    }
-    
     // MARK: - Info Panel
     
     private var cardBackground: Color {

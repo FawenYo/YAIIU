@@ -304,7 +304,7 @@ enum PhotoGridMetrics {
 }
 
 /// Square cells whose column count and size follow the current width.
-private final class SquareGridLayout: UICollectionViewFlowLayout {
+class SquareGridLayout: UICollectionViewFlowLayout {
     let spacing: CGFloat
     let horizontalPadding: CGFloat
 
@@ -326,7 +326,8 @@ private final class SquareGridLayout: UICollectionViewFlowLayout {
             let scale = collectionView.traitCollection.displayScale
             // Round down to whole pixels so rounding never wraps the last column.
             let side = max(1, floor(usable / CGFloat(columnCount) * scale) / scale)
-            itemSize = CGSize(width: side, height: side)
+            let size = CGSize(width: side, height: side)
+            if itemSize != size { itemSize = size }
         }
         super.prepare()
     }

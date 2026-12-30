@@ -5,6 +5,7 @@
 
 // MARK: - Tab Items
 "tab.photos" = "Photos";
+"tab.server" = "Serveur";
 "tab.upload" = "Téléverser";
 "tab.settings" = "Réglages";
 
@@ -349,3 +350,6 @@
 "photoDetail.loading" = "Chargement";
 "photoDetail.loadFailed" = "Chargement impossible";
 "photoDetail.playLivePhoto" = "Lire la Live Photo";
+
+// MARK: - Server Library
+"remoteLibrary.empty.message" = "Les photos et vidéos de votre serveur Immich apparaissent ici.";
