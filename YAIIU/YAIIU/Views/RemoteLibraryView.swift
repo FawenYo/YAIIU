@@ -263,6 +263,7 @@ private final class RemoteGridCell: UICollectionViewCell {
 
         durationLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
         durationLabel.textColor = .white
+        favoriteIcon.isHidden = true
         favoriteIcon.tintColor = .white
         favoriteIcon.preferredSymbolConfiguration = .init(pointSize: 13)
 
