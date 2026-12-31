@@ -245,6 +245,10 @@ final class DatabaseManager {
         hashRepo.countNotUploadedVisibleAssets()
     }
 
+    func notUploadedVisibleAssets() -> [String]? {
+        hashRepo.notUploadedVisibleAssets()
+    }
+
     func getAllSyncStatusAsync(completion: @escaping (PhotoStatusTable) -> Void) {
         connection.dbQueue.async { [weak self] in
             guard let self = self else {
@@ -436,6 +440,18 @@ final class DatabaseManager {
     }
     func sourceChecksums(for immichIds: [String]) -> [String: String] {
         serverRepo.sourceChecksums(for: immichIds)
+    }
+    
+    func serverOnlyAssets(syncedSince login: Date?) -> [RemoteAsset]? {
+        serverRepo.serverOnlyAssets(syncedSince: login)
+    }
+    
+    func savedServerOnlyAssets(syncedSince login: Date?) -> [RemoteAsset] {
+        serverRepo.savedServerOnlyAssets(syncedSince: login)
+    }
+    
+    func saveServerOnlyAssets(_ assets: [RemoteAsset]) {
+        serverRepo.saveServerOnlyAssets(assets)
     }
     
     func getServerAssetsCacheCount() -> Int {

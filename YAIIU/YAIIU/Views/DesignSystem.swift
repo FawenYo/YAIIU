@@ -170,6 +170,11 @@ struct SettingsLabel: View {
 
 // MARK: - Sync Status
 
+extension RemoteAsset {
+    /// Marks photos that are on the server but not on this device.
+    static let symbolName = "icloud.and.arrow.down"
+}
+
 extension PhotoSyncStatus {
     /// Each state has its own shape so it stays readable without color.
     var symbolName: String {

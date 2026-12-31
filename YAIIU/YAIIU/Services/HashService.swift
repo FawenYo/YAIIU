@@ -233,7 +233,7 @@ enum ICloudChecksumReuse {
 class HashService {
     static let shared = HashService()
 
-    private static let rawIdentifiers: Set<String> = [
+    static let rawIdentifiers: Set<String> = [
         "raw-image", "dng", "arw", "cr2", "cr3", "nef", "raf", "orf", "rw2"
     ]
 

@@ -250,6 +250,18 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
     /// Local identifiers in fetch order, built on demand for indexed filters
     /// and identity reconciliation. The default grid counts with bounded queries.
     @Published private(set) var orderedLocalIdentifiers = PhotoIdentifierList()
+
+    /// Photos the grid shows although they are only on the server, newest first.
+    @Published private(set) var serverAssets: [RemoteAsset] = []
+    /// The unfiltered grid.
+    @Published private(set) var timeline = LibraryTimeline()
+    @MainActor private var serverAssetsTask: Task<Void, Never>?
+    /// State of this device's photos when `serverAssets` was last worked out; nil
+    /// when that has to be done again anyway.
+    @MainActor private var comparedState: [Int]?
+    /// Whether the first fetch still has to bring back the list of the last launch.
+    @MainActor private var restoresServerAssets = true
+    private let serverAssetsSaveQueue = DispatchQueue(label: "PhotoLibraryManager.serverAssets", qos: .utility)
     
     private var identifierScanTask: Task<PhotoIdentifierList?, Never>?
     @MainActor private var identifierScanGeneration: Int?
@@ -469,6 +481,7 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
             self._fetchResult = updatedResult
             self.fetchResultLock.unlock()
             self.assetCount = count
+            self.updateTimeline()
 
             if canReuseIdentifiers {
                 self.orderedIdentifiersGeneration = generation
@@ -664,9 +677,18 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
         // Fetch the lazy PHFetchResult first. `count` is O(1), so the grid can paint
         // immediately via lazy `asset(at:)` access. Enumerating every identifier for a
         // large library takes several seconds and must not block the first paint.
+        let restores = restoresServerAssets
+        async let savedServerAssets = restores ? Self.savedServerAssets() : []
         let result = await Task.detached(priority: .userInitiated) {
             PHAsset.fetchAssets(with: Self.libraryFetchOptions())
         }.value
+
+        let lastShown = await savedServerAssets
+        // A logout meanwhile means they must not be shown.
+        if restores && restoresServerAssets {
+            restoresServerAssets = false
+            serverAssets = lastShown
+        }
 
         indexGeneration.recordReload()
         assetFetchGeneration &+= 1
@@ -677,6 +699,7 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
         fetchResultLock.unlock()
 
         assetCount = result.count
+        updateTimeline()
         isLoading = false
 
         // The default grid needs only the lazy fetch. Build full positions only
@@ -690,6 +713,112 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
         await AlbumSyncService.shared.syncIfEnabled()
     }
     
+    // MARK: - Photos Only on the Server
+
+    @MainActor
+    private func updateTimeline() {
+        guard let fetchResult else { return }
+        timeline = LibraryTimeline(photos: fetchResult, serverAssets: serverAssets)
+    }
+
+    @MainActor
+    private func setServerAssets(_ assets: [RemoteAsset]) {
+        // Even when the grid stays the same: a sync that starts over drops the saved list.
+        serverAssetsSaveQueue.async { DatabaseManager.shared.saveServerOnlyAssets(assets) }
+        guard assets != serverAssets else { return }
+        logDebug("Photos only on the server: \(assets.count)", category: .app)
+        serverAssets = assets
+        updateTimeline()
+    }
+
+    /// The list the grid showed last, so that a launch does not wait for the
+    /// server or a library scan to show it again.
+    nonisolated private static func savedServerAssets() async -> [RemoteAsset] {
+        guard UserDefaults.standard.bool(forKey: SettingsManager.isLoggedInKey) else { return [] }
+        let login = SharedSettings.shared.initialServerMatch.requiredSince
+        // The photos of this device must not wait for a database that is still migrating.
+        return BoundedQueueLookup.run(on: .global(qos: .userInitiated), timeout: .seconds(1)) {
+            DatabaseManager.shared.savedServerOnlyAssets(syncedSince: login)
+        } ?? []
+    }
+
+    /// The photos of an account must not outlive its login.
+    @MainActor
+    func removeServerAssets() {
+        serverAssetsTask?.cancel()
+        comparedState = nil
+        restoresServerAssets = false
+        setServerAssets([])
+    }
+
+    /// Call whenever the server's list or the photos of this device may have
+    /// changed. Calls in quick succession are merged, and a call does nothing when
+    /// everything is as it was the last time.
+    @MainActor
+    func refreshServerAssets(serverChanged: Bool = false) {
+        // A sync can finish after a logout, while the cache still holds that account.
+        guard UserDefaults.standard.bool(forKey: SettingsManager.isLoggedInKey) else { return }
+        if serverChanged { comparedState = nil }
+        let state = [HashManager.shared.countAffectingStatusGeneration, assetIndexGeneration]
+        guard comparedState != state else { return }
+        serverAssetsTask?.cancel()
+        serverAssetsTask = Task { [self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            let assets = await Task.detached(priority: .utility) { Self.serverOnlyAssets() }.value
+            guard !Task.isCancelled, let assets else { return }
+            comparedState = state
+            setServerAssets(assets)
+        }
+    }
+
+    /// Nil while it cannot be told which photos are only on the server.
+    nonisolated private static func serverOnlyAssets() -> [RemoteAsset]? {
+        let login = SharedSettings.shared.initialServerMatch.requiredSince
+        guard var assets = DatabaseManager.shared.serverOnlyAssets(syncedSince: login) else { return nil }
+        guard !assets.isEmpty else { return [] }
+        guard let unmatched = unmatchedCaptureSeconds() else { return nil }
+        assets.removeAll { unmatched.contains(captureSecond($0.creationDate)) }
+        return assets
+    }
+
+    /// When the photos of this device were taken that are not known to be on the
+    /// server. A server photo of the same second can be a copy or an older version.
+    nonisolated private static func unmatchedCaptureSeconds() -> Set<Int>? {
+        var seconds = Set<Int>()
+        func add(_ photos: PHFetchResult<PHAsset>) {
+            PhotoLibraryEnumeration.forEach(in: photos) { asset, _ in
+                if let date = asset.creationDate { seconds.insert(captureSecond(date)) }
+            }
+        }
+
+        // A photo hidden on this device must not come back through its server copy.
+        // iOS reports hidden photos only while the Hidden album is unlocked in
+        // Settings; otherwise only those with a cached hash can be recognized.
+        let hidden = PHFetchOptions()
+        hidden.includeHiddenAssets = true
+        hidden.predicate = NSPredicate(format: "isHidden == YES")
+        add(PHAsset.fetchAssets(with: hidden))
+
+        if let identifiers = DatabaseManager.shared.notUploadedVisibleAssets() {
+            // In parts, because a PHFetchResult keeps every asset it has served.
+            for start in stride(from: 0, to: identifiers.count, by: 1_000) {
+                let part = Array(identifiers[start..<min(start + 1_000, identifiers.count)])
+                autoreleasepool { add(PHAsset.fetchAssets(withLocalIdentifiers: part, options: nil)) }
+            }
+        } else if PHPhotoLibrary.authorizationStatus(for: .readWrite) == .limited {
+            // There is no inventory for Limited Photos, so it can be any of them.
+            add(PHAsset.fetchAssets(with: libraryFetchOptions()))
+        } else {
+            return nil
+        }
+        return seconds
+    }
+
+    nonisolated private static func captureSecond(_ date: Date) -> Int {
+        Int(date.timeIntervalSince1970.rounded(.down))
+    }
+
     /// Detail can use its original valid positions immediately. Later library
     /// changes must build an identity snapshot before reconciling moved assets.
     @MainActor

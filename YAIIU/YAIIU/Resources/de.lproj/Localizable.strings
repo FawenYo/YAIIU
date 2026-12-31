@@ -307,6 +307,7 @@
 "syncStatus.checking" = "Wird geprüft";
 "syncStatus.notUploaded" = "Nicht hochgeladen";
 "syncStatus.uploaded" = "Hochgeladen";
+"syncStatus.serverOnly" = "Nur auf dem Server";
 "syncStatus.error" = "Konnte nicht geprüft werden";
 
 // MARK: - Shared Additions

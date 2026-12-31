@@ -538,6 +538,7 @@ enum L10n {
         static var checking: String { "syncStatus.checking".localized }
         static var notUploaded: String { "syncStatus.notUploaded".localized }
         static var uploaded: String { "syncStatus.uploaded".localized }
+        static var serverOnly: String { "syncStatus.serverOnly".localized }
         static var error: String { "syncStatus.error".localized }
     }
 

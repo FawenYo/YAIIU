@@ -269,7 +269,7 @@ class ServerAssetSyncService {
         if syncType == "delta", syncMetadata?.hasLivePhotoVideos == false {
             do {
                 try await apiService.forgetAssetCheckpoint(serverURL: serverURL, apiKey: apiKey)
-                logInfo("Receiving every server asset once more to learn which Live Photos have their video", category: .sync)
+                logInfo("Receiving every server asset once more to fill in details added by an update", category: .sync)
             } catch {
                 hasLivePhotoVideos = false
                 logWarning("Could not request every server asset again; the next sync retries it: \(error.localizedDescription)", category: .sync)
@@ -311,7 +311,7 @@ class ServerAssetSyncService {
         var metadataDeletes = 0
         let metadataSummary = try await apiService.streamAssetMetadata(serverURL: serverURL, apiKey: apiKey) { changes in
             try persistMetadataBatch(changes, syncType: syncType)
-            metadataUpserts += changes.iCloudIdUpserts.count
+            metadataUpserts += changes.iCloudIdUpserts.count + changes.sourceChecksumUpserts.count
             metadataDeletes += changes.iCloudIdDeletes.count
         }
         if let resetAck = metadataSummary.resetAck {
@@ -357,6 +357,7 @@ class ServerAssetSyncService {
             upsertedCount: upsertedCount,
             backfilledCount: backfilledCount,
             deletedCount: deletedCount,
+            metadataChangeCount: metadataUpserts + metadataDeletes,
             needsFullSync: false
         )
     }
@@ -436,6 +437,7 @@ class ServerAssetSyncService {
                 ownerId: asset.ownerId
             )
             record.livePhotoVideoId = asset.livePhotoVideoId
+            record.display = asset.display
             if isDelta, existing?.checksum != record.checksum {
                 addChecksums(existing)
                 addChecksums(record)
@@ -507,7 +509,10 @@ struct SyncResult {
     let upsertedCount: Int
     let backfilledCount: Int
     let deletedCount: Int
+    let metadataChangeCount: Int
     let needsFullSync: Bool
+
+    var hasChanges: Bool { upsertedCount + backfilledCount + deletedCount + metadataChangeCount > 0 }
 }
 
 

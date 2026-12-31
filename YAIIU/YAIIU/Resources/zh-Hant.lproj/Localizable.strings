@@ -308,6 +308,7 @@
 "syncStatus.checking" = "檢查中";
 "syncStatus.notUploaded" = "尚未上傳";
 "syncStatus.uploaded" = "已上傳";
+"syncStatus.serverOnly" = "只在伺服器上";
 "syncStatus.error" = "無法檢查";
 
 // MARK: - Shared Additions

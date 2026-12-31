@@ -307,6 +307,7 @@
 "syncStatus.checking" = "Vérification";
 "syncStatus.notUploaded" = "Non téléversé";
 "syncStatus.uploaded" = "Téléversé";
+"syncStatus.serverOnly" = "Uniquement sur le serveur";
 "syncStatus.error" = "Vérification impossible";
 
 // MARK: - Shared Additions

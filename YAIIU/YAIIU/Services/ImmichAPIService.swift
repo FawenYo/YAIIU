@@ -745,7 +745,7 @@ class ImmichAPIService: NSObject {
         request.timeoutInterval = 30
 
         let (data, response) = try await URLSession.shared.data(for: request)
-        try validateAlbumResponse(response, data: data, expectedStatusCodes: [200])
+        try validateResponse(response, data: data, expectedStatusCodes: [200])
         return try JSONDecoder().decode([ImmichAlbum].self, from: data)
     }
 
@@ -763,7 +763,7 @@ class ImmichAPIService: NSObject {
         request.httpBody = try JSONSerialization.data(withJSONObject: ["albumName": name])
 
         let (data, response) = try await URLSession.shared.data(for: request)
-        try validateAlbumResponse(response, data: data, expectedStatusCodes: [201])
+        try validateResponse(response, data: data, expectedStatusCodes: [201])
         return try JSONDecoder().decode(ImmichAlbum.self, from: data)
     }
 
@@ -782,7 +782,7 @@ class ImmichAPIService: NSObject {
         request.httpBody = try JSONSerialization.data(withJSONObject: ["ids": assetIds])
 
         let (data, response) = try await URLSession.shared.data(for: request)
-        try validateAlbumResponse(response, data: data, expectedStatusCodes: [200])
+        try validateResponse(response, data: data, expectedStatusCodes: [200])
         struct MembershipResult: Decodable {
             let id: String
             let success: Bool
@@ -825,7 +825,7 @@ class ImmichAPIService: NSObject {
         return rejected
     }
 
-    private func validateAlbumResponse(_ response: URLResponse, data: Data, expectedStatusCodes: Set<Int>) throws {
+    private func validateResponse(_ response: URLResponse, data: Data, expectedStatusCodes: Set<Int>) throws {
         guard let httpResponse = response as? HTTPURLResponse else {
             throw ImmichAPIError.invalidResponse
         }
@@ -833,6 +833,21 @@ class ImmichAPIService: NSObject {
             let message = String(data: data, encoding: .utf8) ?? "Unknown error"
             throw ImmichAPIError.serverError(statusCode: httpResponse.statusCode, message: message)
         }
+    }
+
+    /// File name, EXIF and place of one asset, for the info panel.
+    func fetchAssetDetails(assetId: String, serverURL: String, apiKey: String) async throws -> RemoteAssetDetails {
+        guard let url = URL(string: "\(serverURL)/api/assets/\(assetId)") else {
+            throw ImmichAPIError.invalidURL
+        }
+        var request = URLRequest(url: url)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = 30
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        try validateResponse(response, data: data, expectedStatusCodes: [200])
+        return try JSONDecoder().decode(RemoteAssetDetails.self, from: data)
     }
 
     /// Streams AssetsV2 events and hands them to `onBatch` in chunks of at most
@@ -1151,7 +1166,16 @@ class ImmichAPIService: NSObject {
                     type: entityData["type"] as? String,
                     ownerId: ownerId,
                     deletedAt: entityData["deletedAt"] as? String,
-                    livePhotoVideoId: entityData["livePhotoVideoId"] as? String
+                    livePhotoVideoId: entityData["livePhotoVideoId"] as? String,
+                    display: ServerAssetDisplay(
+                        visibility: entityData["visibility"] as? String,
+                        isFavorite: entityData["isFavorite"] as? Bool ?? false,
+                        width: entityData["width"] as? Int,
+                        height: entityData["height"] as? Int,
+                        durationMilliseconds: entityData["duration"] as? Int,
+                        imageVersion: (entityData["thumbhash"] as? String)
+                            .map { Int64(bitPattern: StableDigest.of($0)) }
+                    )
                 ))
                 collectLatestAck(from: object, into: &acksByType)
             case "AssetDeleteV1":
@@ -1364,6 +1388,7 @@ struct StreamAsset {
     /// Set for AssetDeleteV1 delete events, which only carry the asset id.
     let deleteEvent: Bool
     let livePhotoVideoId: String?
+    let display: ServerAssetDisplay?
 
     init(
         id: String,
@@ -1374,7 +1399,8 @@ struct StreamAsset {
         ownerId: String?,
         deletedAt: String?,
         deleteEvent: Bool = false,
-        livePhotoVideoId: String? = nil
+        livePhotoVideoId: String? = nil,
+        display: ServerAssetDisplay? = nil
     ) {
         self.id = id
         self.checksum = checksum
@@ -1385,6 +1411,7 @@ struct StreamAsset {
         self.deletedAt = deletedAt
         self.deleteEvent = deleteEvent
         self.livePhotoVideoId = livePhotoVideoId
+        self.display = display
     }
 
     var isDeleted: Bool { deleteEvent || deletedAt != nil }

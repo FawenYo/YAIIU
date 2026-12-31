@@ -308,6 +308,7 @@
 "syncStatus.checking" = "Checking";
 "syncStatus.notUploaded" = "Not uploaded";
 "syncStatus.uploaded" = "Uploaded";
+"syncStatus.serverOnly" = "Only on the server";
 "syncStatus.error" = "Couldn't be checked";
 
 // MARK: - Shared Additions

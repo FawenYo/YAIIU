@@ -307,6 +307,7 @@
 "syncStatus.checking" = "確認中";
 "syncStatus.notUploaded" = "未アップロード";
 "syncStatus.uploaded" = "アップロード済み";
+"syncStatus.serverOnly" = "サーバーにのみ保存";
 "syncStatus.error" = "確認できませんでした";
 
 // MARK: - Shared Additions

@@ -1632,13 +1632,29 @@ final class HashCacheRepository {
         }
     }
 
+    func countNotUploadedVisibleAssets() -> Int? {
+        var count: Int?
+        readNotUploadedVisibleAssets(selecting: "COUNT(*)") { count = Int(sqlite3_column_int64($0, 0)) }
+        return count
+    }
+
+    /// Nil until the inventory of this device's photos is complete.
+    func notUploadedVisibleAssets() -> [String]? {
+        var identifiers: [String] = []
+        let isComplete = readNotUploadedVisibleAssets(selecting: "a.asset_id") {
+            if let identifier = sqlite3_column_text($0, 0) { identifiers.append(String(cString: identifier)) }
+        }
+        return isComplete ? identifiers : nil
+    }
+
     /// Mirror getAllSyncStatusAsync: an unchecked hash with a server cache is
     /// pending; RAW pairs require both primary and RAW resources, and a Live
     /// Photo also needs its video. Receipts count as uploaded even when the
     /// hash cache has an older is_on_server value.
-    /// Counts only assets the grid can display, so the badge matches the
+    /// Reads only assets the grid can display, so the badge matches the
     /// Not Uploaded gallery; non-representative burst frames are excluded.
-    func countNotUploadedVisibleAssets() -> Int? {
+    @discardableResult
+    private func readNotUploadedVisibleAssets(selecting columns: String, row: (OpaquePointer?) -> Void) -> Bool {
         connection.ensureInitialized()
         return connection.dbQueue.sync {
             var ready: OpaquePointer?
@@ -1647,14 +1663,14 @@ final class HashCacheRepository {
                 -1, &ready, nil
             ) == SQLITE_OK else {
                 sqlite3_finalize(ready)
-                return nil
+                return false
             }
             let isReady = sqlite3_step(ready) == SQLITE_ROW && sqlite3_column_int(ready, 0) == 1
             sqlite3_finalize(ready)
-            guard isReady else { return nil }
+            guard isReady else { return false }
 
             let sql = """
-                SELECT COUNT(*)
+                SELECT \(columns)
                 FROM local_photo_assets a
                 LEFT JOIN hash_cache h ON h.asset_id = a.asset_id
                 WHERE a.is_hidden = 0 AND a.is_burst_frame = 0 AND (
@@ -1680,12 +1696,17 @@ final class HashCacheRepository {
                 """
             var stmt: OpaquePointer?
             defer { sqlite3_finalize(stmt) }
-            guard sqlite3_prepare_v2(connection.db, sql, -1, &stmt, nil) == SQLITE_OK,
-                  sqlite3_step(stmt) == SQLITE_ROW else {
-                logWarning("Local PhotoKit inventory count query failed", category: .database)
-                return nil
+            var result = sqlite3_prepare_v2(connection.db, sql, -1, &stmt, nil)
+            if result == SQLITE_OK { result = sqlite3_step(stmt) }
+            while result == SQLITE_ROW {
+                row(stmt)
+                result = sqlite3_step(stmt)
             }
-            return Int(sqlite3_column_int64(stmt, 0))
+            guard result == SQLITE_DONE else {
+                logWarning("Local PhotoKit inventory query failed", category: .database)
+                return false
+            }
+            return true
         }
     }
 

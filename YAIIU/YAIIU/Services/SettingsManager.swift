@@ -238,9 +238,12 @@ class SettingsManager: ObservableObject {
         saveSettings()
     }
 
+    @MainActor
     func logout() {
         logInfo("Auth logout: explicitly invoked", category: .app)
         AlbumSyncService.invalidateInFlightSync()
+        PhotoLibraryManager.shared.removeServerAssets()
+        RemoteImageLoader.shared.removeAll()
         self.serverURL = ""
         self.internalServerURL = ""
         self.internalNetworkSSID = ""

@@ -62,17 +62,16 @@ At the moment, this is **not yet supported** by the official Immich iOS app.
   - Utilizes Apple's new `PHBackgroundResourceUploadExtension` API
   - Enables true background photo uploads
   - **Requires deploying [immich-proxy](immich-proxy/README.md)** - a proxy server that converts Apple background upload data to Immich-compatible multipart format
+- 🌐 **Browse photos on the Immich server**
+  - Photos and videos that are only on your server appear in the photo grid by date, marked with a cloud icon
+  - Swipe up on a photo to see its details
+  - Requires Immich 3.0 or later
 
 ## Screenshots
 
 | Login Page| Import Database | Photo Viewer | Settings |
 | --- | --- | --- | --- |
 | <img src="docs/screenshots/login_page.PNG" alt="Login Page" width="200" /> | <img src="docs/screenshots/onboarding.PNG" alt="Import Immich Database" width="200" /> | <img src="docs/screenshots/photo_viewer.PNG" alt="Photo Viewer" width="200" /> | <img src="docs/screenshots/settings.PNG" alt="Settings" width="200" /> |
-
-## Planned Features / Roadmap
-
-- 🌐 **Browse remote photos from Immich server**
-  - In addition to local Photos library
 
 ## Non-Goals
 

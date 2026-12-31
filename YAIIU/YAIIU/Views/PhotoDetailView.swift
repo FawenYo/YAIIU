@@ -791,8 +791,11 @@ private struct NeighborPage: View {
 
 // MARK: - PhotoDetailView
 struct PhotoDetailView: View {
+    @EnvironmentObject private var settingsManager: SettingsManager
     let photoLibraryManager: PhotoLibraryManager
     let displayIndices: [Int]?
+    /// Order of a filtered grid; nil follows the unfiltered one as it changes.
+    let displayTimeline: LibraryTimeline?
     let displayIndexGeneration: Int?
     /// Size the grid cached its thumbnails at, reused as instant placeholders.
     let thumbnailTargetSize: CGSize
@@ -800,7 +803,7 @@ struct PhotoDetailView: View {
     @Binding var isPresented: Bool
     
     @State private var currentIndex: Int
-    @State private var currentAsset: PHAsset?
+    @State private var currentItem: LibraryItem?
     @State private var currentContentRevision: PhotoAssetContentRevision?
     @State private var preview = PhotoPreviewState()
     /// Grid cell the photo grows out of and shrinks back into; nil only fades.
@@ -810,6 +813,7 @@ struct PhotoDetailView: View {
     @State private var isZoomed = false
     @State private var dragProgress: CGFloat = 0
     @State private var imageRequestID: PHImageRequestID?
+    @State private var serverImageTask: Task<Void, Never>?
     /// The zoom-quality image is requested only once the user zooms in.
     @State private var didRequestZoomResolution = false
     /// Asset content generation whose panel-only details (place name, EXIF) were requested.
@@ -822,6 +826,7 @@ struct PhotoDetailView: View {
     @State private var videoPhase = MediaLoadPhase.loaded
     @State private var isVideoBuffering = false
     @State private var playerStatusObservation: NSKeyValueObservation?
+    @State private var playerItemObservation: NSKeyValueObservation?
     @State private var isVideoPlaying: Bool = false
     @State private var playerEndObserver: NSObjectProtocol?
     @State private var showVideoControls: Bool = true
@@ -854,17 +859,19 @@ struct PhotoDetailView: View {
     @State private var fileName: String?
     @State private var fileSize: Int64?
     @State private var isFileInfoLoaded = false
+    @State private var didServerDetailsFail = false
     @State private var pagePosition = PagePosition()
     /// Adjacent photos keyed by step (-1 previous, 1 next), shown while swiping.
     @State private var neighborPreviews: [Int: NeighborPreview] = [:]
     @State private var neighborRequestIDs: [PHImageRequestID] = []
-    /// Adjacent photos whose full image is only in iCloud and not yet requested.
-    @State private var cloudNeighbors: [Int: PHAsset] = [:]
+    @State private var neighborTasks: [Task<Void, Never>] = []
+    /// Adjacent photos whose full image is only in iCloud or on the server and not yet requested.
+    @State private var cloudNeighbors: [Int: LibraryItem] = [:]
     @State private var isPaging = false
     @State private var currentDragMode: DragMode = .none
     
     private struct NeighborPreview {
-        let assetIdentifier: String
+        let itemId: String
         let image: UIImage
     }
 
@@ -904,12 +911,12 @@ struct PhotoDetailView: View {
         return geometry.size.height * ratio
     }
     
-    private var totalCount: Int {
-        if let indices = displayIndices {
-            return indices.count
-        }
-        return photoLibraryManager.assetCount
-    }
+    private var timeline: LibraryTimeline { displayTimeline ?? photoLibraryManager.timeline }
+
+    private var totalCount: Int { timeline.count }
+
+    /// Nil while a photo that is only on the server is open.
+    private var currentAsset: PHAsset? { currentItem?.localAsset }
 
     /// Filtered positions survive content-only updates, but stop navigation as
     /// soon as structural changes invalidate them. Unfiltered detail waits for
@@ -922,11 +929,17 @@ struct PhotoDetailView: View {
             photoLibraryManager.orderedIdentifiersGeneration == photoLibraryManager.assetFetchGeneration
     }
     
-    private func resolveActualIndex(_ displayIndex: Int) -> Int {
-        if let indices = displayIndices, displayIndex < indices.count {
-            return indices[displayIndex]
+    private func item(at index: Int) -> LibraryItem? {
+        switch timeline[index] {
+        case .server(let asset):
+            return .server(asset)
+        case .local(let localIndex):
+            var actualIndex = localIndex
+            if let indices = displayIndices, localIndex < indices.count {
+                actualIndex = indices[localIndex]
+            }
+            return photoLibraryManager.asset(at: actualIndex).map(LibraryItem.local)
         }
-        return displayIndex
     }
     
     private var isInfoPanelVisible: Bool {
@@ -935,12 +948,13 @@ struct PhotoDetailView: View {
     
     private var isChromeVisible: Bool {
         if isInfoPanelVisible || isVoiceOverEnabled { return true }
-        return currentAsset?.mediaType == .video ? showVideoControls : !isPhotoChromeHidden
+        return currentItem?.isVideo == true ? showVideoControls : !isPhotoChromeHidden
     }
     
-    init(photoLibraryManager: PhotoLibraryManager, displayIndices: [Int]?, displayIndexGeneration: Int?, initialIndex: Int, thumbnailTargetSize: CGSize, cellLocator: GridCellLocator, isPresented: Binding<Bool>) {
+    init(photoLibraryManager: PhotoLibraryManager, displayIndices: [Int]?, displayTimeline: LibraryTimeline?, displayIndexGeneration: Int?, initialIndex: Int, thumbnailTargetSize: CGSize, cellLocator: GridCellLocator, isPresented: Binding<Bool>) {
         self.photoLibraryManager = photoLibraryManager
         self.displayIndices = displayIndices
+        self.displayTimeline = displayTimeline
         self.displayIndexGeneration = displayIndexGeneration
         self.thumbnailTargetSize = thumbnailTargetSize
         self.cellLocator = cellLocator
@@ -963,8 +977,8 @@ struct PhotoDetailView: View {
                     .opacity(1.0 - (dragProgress * 0.5))
                     .ignoresSafeArea()
                 
-                if let currentAsset {
-                    zoomedToCell(photoContent(geometry: geometry), asset: currentAsset, page: geometry.frame(in: .global))
+                if let currentItem {
+                    zoomedToCell(photoContent(geometry: geometry), item: currentItem, page: geometry.frame(in: .global))
                         .offset(y: computedPhotoOffset(for: geometry))
                         .offset(offset)
 
@@ -1014,9 +1028,9 @@ struct PhotoDetailView: View {
             cleanupCurrentAsset()
         }
         .onChange(of: isInfoPanelVisible) { _, visible in
-            if visible, let asset = currentAsset {
+            if visible, let currentItem {
                 isInfoPanelMounted = true
-                loadPanelDetails(for: asset)
+                loadPanelDetails(for: currentItem)
             }
         }
         .onChange(of: displayedPhase == .loaded) { _, _ in
@@ -1028,13 +1042,13 @@ struct PhotoDetailView: View {
         .onChange(of: currentIndex) { _, _ in
             // An index correction after a PhotoKit refresh is not navigation to
             // another photo: preserve zoom, info panel, and video playback.
-            if let currentAsset,
-               photoLibraryManager.asset(at: resolveActualIndex(currentIndex))?.localIdentifier == currentAsset.localIdentifier {
-                return
-            }
+            if let currentItem, item(at: currentIndex)?.id == currentItem.id { return }
             cleanupCurrentAsset()
             resetAssetStates()
             loadAssetAtCurrentIndex()
+        }
+        .onReceive(photoLibraryManager.$timeline.dropFirst().receive(on: RunLoop.main)) { _ in
+            followTimeline()
         }
         .onReceive(photoLibraryManager.$orderedIdentifiersGeneration.receive(on: RunLoop.main)) { generation in
             guard let generation,
@@ -1049,19 +1063,20 @@ struct PhotoDetailView: View {
                 // replacements. Resolve the current photo directly at its
                 // original position, without scanning the entire identifier list.
                 guard displayIndexGeneration == photoLibraryManager.assetIndexGeneration,
-                      indices.indices.contains(currentIndex) else { return }
+                      case .local(let localIndex) = timeline[currentIndex],
+                      indices.indices.contains(localIndex) else { return }
                 updatedIndex = currentIndex
-                actualIndex = indices[currentIndex]
+                actualIndex = indices[localIndex]
             } else {
                 // Structural edits can shift unfiltered positions. Reconcile by
                 // identity before loading any image from the replacement fetch.
                 guard let index = photoLibraryManager.orderedLocalIdentifiers.firstIndex(
                     of: previousAsset.localIdentifier
-                ) else {
+                ), let position = timeline.position(of: .local(index)) else {
                     isPresented = false
                     return
                 }
-                updatedIndex = index
+                updatedIndex = position
                 actualIndex = index
             }
 
@@ -1091,29 +1106,58 @@ struct PhotoDetailView: View {
             }
             if wasEdited {
                 // Fetch result change details report content/metadata edits even
-                // when an asset remains at the exact same index. The previous
-                // image stays up until the edited one is ready.
-                let previousImage = preview.image
-                cleanupCurrentAsset()
-                resetAssetStates()
-                currentAsset = updatedAsset
-                currentContentRevision = updatedContentRevision
-                loadCurrentAsset(placeholder: previousImage)
+                // when an asset remains at the exact same index.
+                reloadEdited(.local(updatedAsset), revision: updatedContentRevision)
             } else {
-                currentAsset = updatedAsset
+                currentItem = .local(updatedAsset)
                 currentContentRevision = updatedContentRevision
             }
         }
     }
+
+    /// Photos on the server or this device appeared or disappeared around the open one.
+    private func followTimeline() {
+        guard displayTimeline == nil, let currentItem else { return }
+        let position: Int?
+        switch currentItem {
+        case .server(let asset):
+            position = timeline.position(of: .server(asset))
+        case .local(let asset):
+            // A photo that left the library is handled with the identifier snapshot.
+            guard let index = photoLibraryManager.fetchResult?.index(of: asset), index != NSNotFound else { return }
+            position = timeline.position(of: .local(index))
+        }
+        guard let position else {
+            isPresented = false
+            return
+        }
+        currentIndex = position
+        if case .server(let shown) = currentItem, case .server(let latest) = timeline[position],
+           latest.imageVersion != shown.imageVersion {
+            reloadEdited(.server(latest))
+        } else {
+            loadNeighborPreviews()
+        }
+    }
+
+    /// The previous image stays up until the edited one is ready.
+    private func reloadEdited(_ item: LibraryItem, revision: PhotoAssetContentRevision? = nil) {
+        let previousImage = preview.image
+        cleanupCurrentAsset()
+        resetAssetStates()
+        currentItem = item
+        currentContentRevision = revision
+        loadCurrentAsset(placeholder: previousImage)
+    }
     
     private func loadAssetAtCurrentIndex(slidIn: NeighborPreview? = nil) {
         isZoomed = false
-        let actualIndex = resolveActualIndex(currentIndex)
-        currentAsset = photoLibraryManager.asset(at: actualIndex)
-        if let currentAsset {
-            let identifier = currentAsset.localIdentifier
-            currentContentRevision = ThumbnailCache.shared.contentRevision(for: identifier)
-            loadCurrentAsset(placeholder: slidIn?.assetIdentifier == identifier ? slidIn?.image : nil)
+        currentItem = item(at: currentIndex)
+        if let currentItem {
+            if case .local(let asset) = currentItem {
+                currentContentRevision = ThumbnailCache.shared.contentRevision(for: asset.localIdentifier)
+            }
+            loadCurrentAsset(placeholder: slidIn?.itemId == currentItem.id ? slidIn?.image : nil)
         }
     }
     
@@ -1271,9 +1315,20 @@ struct PhotoDetailView: View {
 
         for step in [-1, 1] {
             let index = currentIndex + step
-            guard index >= 0, index < totalCount,
-                  let asset = photoLibraryManager.asset(at: resolveActualIndex(index)) else { continue }
-            let identifier = asset.localIdentifier
+            guard index >= 0, index < totalCount, let item = item(at: index) else { continue }
+            let asset: PHAsset
+            switch item {
+            case .local(let localAsset):
+                asset = localAsset
+            case .server(let serverAsset):
+                if let thumbnail = RemoteImageLoader.shared.cachedThumbnail(for: serverAsset) {
+                    neighborPreviews[step] = NeighborPreview(itemId: item.id, image: thumbnail)
+                } else {
+                    loadServerNeighbor(serverAsset, step: step, size: .thumbnail)
+                }
+                cloudNeighbors[step] = item
+                continue
+            }
             let requestID = PHImageManager.default().requestImage(
                 for: asset,
                 targetSize: CGSize(width: side, height: side),
@@ -1285,19 +1340,32 @@ struct PhotoDetailView: View {
                 Task { @MainActor in
                     guard self.assetContentGeneration == contentGeneration else { return }
                     if let image {
-                        self.neighborPreviews[step] = NeighborPreview(assetIdentifier: identifier, image: image)
+                        self.neighborPreviews[step] = NeighborPreview(itemId: item.id, image: image)
                     }
                     if !isDegraded, isInCloud, asset.mediaType == .image {
-                        self.cloudNeighbors[step] = asset
+                        self.cloudNeighbors[step] = item
                         self.downloadCloudNeighbors()
                     }
                 }
             }
             neighborRequestIDs.append(requestID)
         }
+        downloadCloudNeighbors()
     }
 
-    /// Fetches adjacent iCloud photos so the next swipe lands on a sharp image. Waits
+    private func loadServerNeighbor(_ asset: RemoteAsset, step: Int, size: RemoteImageLoader.Size) {
+        let contentGeneration = assetContentGeneration
+        neighborTasks.append(Task {
+            guard let image = try? await RemoteImageLoader.shared.image(
+                for: asset, size: size, connection: settingsManager.remoteConnection
+            ), assetContentGeneration == contentGeneration else { return }
+            // The larger preview can arrive before the thumbnail.
+            guard size != .thumbnail || neighborPreviews[step] == nil else { return }
+            neighborPreviews[step] = NeighborPreview(itemId: asset.serverId, image: image)
+        })
+    }
+
+    /// Fetches adjacent iCloud and server photos so the next swipe lands on a sharp image. Waits
     /// for the photo on screen, which must not share its bandwidth.
     private func downloadCloudNeighbors() {
         guard displayedPhase == .loaded, !cloudNeighbors.isEmpty,
@@ -1308,7 +1376,15 @@ struct PhotoDetailView: View {
         options.resizeMode = .exact
         options.isNetworkAccessAllowed = true
 
-        for (step, asset) in cloudNeighbors {
+        for (step, item) in cloudNeighbors {
+            let asset: PHAsset
+            switch item {
+            case .local(let localAsset):
+                asset = localAsset
+            case .server(let serverAsset):
+                loadServerNeighbor(serverAsset, step: step, size: .preview)
+                continue
+            }
             let requestID = PHImageManager.default().requestImage(
                 for: asset,
                 targetSize: Self.targetSize(for: asset, maxDimension: Self.screenImageDimension),
@@ -1318,7 +1394,7 @@ struct PhotoDetailView: View {
                 guard let image else { return }
                 Task { @MainActor in
                     guard self.assetContentGeneration == contentGeneration else { return }
-                    self.neighborPreviews[step] = NeighborPreview(assetIdentifier: asset.localIdentifier, image: image)
+                    self.neighborPreviews[step] = NeighborPreview(itemId: item.id, image: image)
                 }
             }
             neighborRequestIDs.append(requestID)
@@ -1336,6 +1412,8 @@ struct PhotoDetailView: View {
     private func cancelNeighborRequests() {
         neighborRequestIDs.forEach(PHImageManager.default().cancelImageRequest)
         neighborRequestIDs = []
+        neighborTasks.forEach { $0.cancel() }
+        neighborTasks = []
         cloudNeighbors = [:]
     }
 
@@ -1356,9 +1434,9 @@ struct PhotoDetailView: View {
 
     /// Until expanded, covers the photo's grid cell with the same square crop the
     /// cell shows, so opening and closing move one continuous picture.
-    private func zoomedToCell(_ content: some View, asset: PHAsset, page: CGRect) -> some View {
+    private func zoomedToCell(_ content: some View, item: LibraryItem, page: CGRect) -> some View {
         let cell = isExpanded ? nil : cellFrame
-        let photo = AVMakeRect(aspectRatio: pixelSize(of: asset), insideRect: page)
+        let photo = AVMakeRect(aspectRatio: pixelSize(of: item), insideRect: page)
         let side = max(1, min(photo.width, photo.height))
         return content
             .frame(width: page.width, height: page.height)
@@ -1372,12 +1450,12 @@ struct PhotoDetailView: View {
     
     @ViewBuilder
     private func photoContent(geometry: GeometryProxy) -> some View {
-        if let asset = currentAsset {
+        if let currentItem {
             Group {
-                if asset.mediaType == .video {
-                    videoContent(asset: asset, geometry: geometry)
+                if currentItem.isVideo {
+                    videoContent(item: currentItem, geometry: geometry)
                 } else {
-                    imageContent(asset: asset, geometry: geometry)
+                    imageContent(item: currentItem, geometry: geometry)
                 }
             }
             .modifier(PageOffset(position: pagePosition))
@@ -1385,12 +1463,12 @@ struct PhotoDetailView: View {
     }
     
     /// Mounted before any image arrives, so swiping and closing always work.
-    private func imageContent(asset: PHAsset, geometry: GeometryProxy) -> some View {
+    private func imageContent(item: LibraryItem, geometry: GeometryProxy) -> some View {
         ZoomableImageView(
             image: preview.image,
-            photoIdentifier: asset.localIdentifier,
-            photoSize: pixelSize(of: asset),
-            isLive: asset.playbackStyle == .livePhoto,
+            photoIdentifier: item.id,
+            photoSize: pixelSize(of: item),
+            isLive: item.localAsset?.playbackStyle == .livePhoto,
             livePhoto: livePhoto,
             isLivePlaying: $isLivePlaying,
             isZoomed: $isZoomed,
@@ -1421,16 +1499,21 @@ struct PhotoDetailView: View {
             }
         )
         .accessibilityElement()
-        .accessibilityLabel(asset.creationDate.map(formatDateTime) ?? L10n.PhotoGrid.itemPhoto)
+        .accessibilityLabel(item.creationDate.map(formatDateTime) ?? L10n.PhotoGrid.itemPhoto)
         .accessibilityAddTraits(.isImage)
     }
 
-    private func pixelSize(of asset: PHAsset) -> CGSize {
-        CGSize(width: asset.pixelWidth, height: asset.pixelHeight)
+    /// The server cannot measure every file; its picture then tells the shape.
+    private func pixelSize(of item: LibraryItem) -> CGSize {
+        guard item.pixelWidth > 0, item.pixelHeight > 0 else {
+            return preview.image?.size ?? CGSize(width: 1, height: 1)
+        }
+        return CGSize(width: item.pixelWidth, height: item.pixelHeight)
     }
     
-    private func videoContent(asset: PHAsset, geometry: GeometryProxy) -> some View {
-        let aspectRatio = CGFloat(asset.pixelWidth) / CGFloat(asset.pixelHeight)
+    private func videoContent(item: LibraryItem, geometry: GeometryProxy) -> some View {
+        let size = pixelSize(of: item)
+        let aspectRatio = size.width / size.height
         
         return ZStack {
             // The poster stays below the player, whose layer is clear until its first frame.
@@ -1457,7 +1540,7 @@ struct PhotoDetailView: View {
             if let player {
                 VideoControlsOverlay(
                     player: player,
-                    duration: asset.duration,
+                    duration: item.duration,
                     isPlaying: $isVideoPlaying,
                     isVisible: $showVideoControls
                 )
@@ -1469,7 +1552,7 @@ struct PhotoDetailView: View {
     // MARK: - Load Status
 
     private var displayedPhase: MediaLoadPhase {
-        guard currentAsset?.mediaType == .video else {
+        guard currentItem?.isVideo == true else {
             return preview.phase == .loaded ? livePhotoPhase : preview.phase
         }
         return videoPhase == .loaded && isVideoBuffering ? .loading(progress: nil) : videoPhase
@@ -1492,13 +1575,13 @@ struct PhotoDetailView: View {
     }
 
     private func retryLoading() {
-        guard let asset = currentAsset else { return }
-        if asset.mediaType == .video {
-            loadVideo(for: asset)
+        guard let currentItem else { return }
+        if currentItem.isVideo {
+            loadVideo(for: currentItem)
         } else if preview.phase == .loaded {
             playLivePhoto()
         } else {
-            loadImage(for: asset, maxDimension: Self.screenImageDimension)
+            loadImage(for: currentItem)
         }
     }
     
@@ -1575,7 +1658,7 @@ struct PhotoDetailView: View {
                         .background(cardBackground)
                         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                         // Map(initialPosition:) ignores later coordinate changes.
-                        .id(currentAsset?.localIdentifier)
+                        .id(currentItem?.id)
                 }
             }
             .padding(.horizontal, 16)
@@ -1633,12 +1716,13 @@ struct PhotoDetailView: View {
         let cameraText = cameraInfo ?? (isScreenshot ? L10n.PhotoDetail.screenshot : nil)
         return VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
-                if let date = currentAsset?.creationDate {
+                if let date = currentItem?.creationDate {
                     Text(formatDateTime(date))
                         .font(.body.weight(.medium))
                         .foregroundColor(.primary)
                 }
-                Text(fileName.map { ($0 as NSString).deletingPathExtension } ?? L10n.PhotoDetail.fileNameUnknown)
+                Text(fileName.map { ($0 as NSString).deletingPathExtension }
+                    ?? (didServerDetailsFail ? L10n.PhotoDetail.loadFailed : L10n.PhotoDetail.fileNameUnknown))
                     .font(.subheadline)
                     .foregroundColor(.secondary)
                     .lineLimit(1)
@@ -1647,6 +1731,11 @@ struct PhotoDetailView: View {
                     Label(status.localizedTitle, systemImage: status.symbolName)
                         .font(.subheadline)
                         .foregroundStyle(status == .uploaded ? Color.green : Color.secondary)
+                        .padding(.top, 2)
+                } else if case .server = currentItem {
+                    Label(L10n.SyncStatus.serverOnly, systemImage: RemoteAsset.symbolName)
+                        .font(.subheadline)
+                        .foregroundStyle(.blue)
                         .padding(.top, 2)
                 }
             }
@@ -1718,17 +1807,19 @@ struct PhotoDetailView: View {
     }
     
     private var fileMetadataString: String {
-        guard let asset = currentAsset else { return "" }
+        guard let item = currentItem else { return "" }
         var parts: [String] = []
-        if let mp = PhotoInfoFormat.megapixels(width: asset.pixelWidth, height: asset.pixelHeight) {
+        if let mp = PhotoInfoFormat.megapixels(width: item.pixelWidth, height: item.pixelHeight) {
             parts.append(mp)
         }
-        parts.append("\(asset.pixelWidth) × \(asset.pixelHeight)")
+        if item.pixelWidth > 0 {
+            parts.append("\(item.pixelWidth) × \(item.pixelHeight)")
+        }
         if let size = fileSize {
             parts.append(formatFileSize(size))
         }
-        if asset.mediaType == .video {
-            parts.append(formatDuration(asset.duration))
+        if item.isVideo {
+            parts.append(formatDuration(item.duration))
         }
         return parts.joined(separator: " • ")
     }
@@ -1749,23 +1840,24 @@ struct PhotoDetailView: View {
     // MARK: - Asset Lifecycle
     
     private func loadCurrentAsset(placeholder: UIImage? = nil) {
-        guard let asset = currentAsset else { return }
-        preview = PhotoPreviewState(
-            placeholder: placeholder ?? ThumbnailCache.shared.cachedThumbnail(
-                for: asset.localIdentifier, targetSize: thumbnailTargetSize
-            ),
-            photoSize: pixelSize(of: asset)
-        )
+        guard let item = currentItem else { return }
+        let cachedThumbnail: UIImage? = switch item {
+        case .local(let asset):
+            ThumbnailCache.shared.cachedThumbnail(for: asset.localIdentifier, targetSize: thumbnailTargetSize)
+        case .server(let asset):
+            RemoteImageLoader.shared.cachedThumbnail(for: asset)
+        }
+        preview = PhotoPreviewState(placeholder: placeholder ?? cachedThumbnail, photoSize: pixelSize(of: item))
         didRequestZoomResolution = false
-        loadImage(for: asset, maxDimension: Self.screenImageDimension)
-        if asset.mediaType == .video {
-            loadVideo(for: asset)
+        loadImage(for: item)
+        if item.isVideo {
+            loadVideo(for: item)
         }
         loadNeighborPreviews()
         // The panel stays open across navigation, so the new asset needs its
         // place and EXIF details right away.
         if isInfoPanelVisible {
-            loadPanelDetails(for: asset)
+            loadPanelDetails(for: item)
         }
     }
     
@@ -1781,6 +1873,8 @@ struct PhotoDetailView: View {
             PHImageManager.default().cancelImageRequest(requestID)
             imageRequestID = nil
         }
+        serverImageTask?.cancel()
+        serverImageTask = nil
         if let requestID = videoRequestID {
             PHImageManager.default().cancelImageRequest(requestID)
             videoRequestID = nil
@@ -1789,7 +1883,12 @@ struct PhotoDetailView: View {
             PHImageManager.default().cancelImageRequest(requestID)
             livePhotoRequestID = nil
         }
+        stopPlayer()
+    }
+
+    private func stopPlayer() {
         playerStatusObservation = nil
+        playerItemObservation = nil
         player?.pause()
         player = nil
         if let observer = playerEndObserver {
@@ -1799,7 +1898,7 @@ struct PhotoDetailView: View {
     }
     
     private func resetAssetStates() {
-        currentAsset = nil
+        currentItem = nil
         currentContentRevision = nil
         preview = PhotoPreviewState()
         offset = .zero
@@ -1821,6 +1920,7 @@ struct PhotoDetailView: View {
         fileName = nil
         fileSize = nil
         isFileInfoLoaded = false
+        didServerDetailsFail = false
     }
     
     // MARK: - Data Loading
@@ -1829,13 +1929,49 @@ struct PhotoDetailView: View {
     /// image first, so an iCloud download in progress is not restarted.
     private func loadZoomResolutionIfNeeded() {
         guard isZoomed, !didRequestZoomResolution, preview.phase == .loaded,
-              let asset = currentAsset, asset.mediaType == .image,
-              max(asset.pixelWidth, asset.pixelHeight) > Int(Self.screenImageDimension) else { return }
-        didRequestZoomResolution = true
-        loadImage(for: asset, maxDimension: Self.maxDisplayImageDimension)
+              let item = currentItem, !item.isVideo else { return }
+        switch item {
+        case .local(let asset):
+            guard max(asset.pixelWidth, asset.pixelHeight) > Int(Self.screenImageDimension) else { return }
+            didRequestZoomResolution = true
+            loadLocalImage(for: asset, maxDimension: Self.maxDisplayImageDimension)
+        case .server(let asset):
+            didRequestZoomResolution = true
+            loadServerImage(for: asset, size: .fullsize)
+        }
     }
 
-    private func loadImage(for asset: PHAsset, maxDimension: CGFloat) {
+    private func loadImage(for item: LibraryItem) {
+        switch item {
+        case .local(let asset): loadLocalImage(for: asset, maxDimension: Self.screenImageDimension)
+        case .server(let asset): loadServerImage(for: asset, size: .preview)
+        }
+    }
+
+    private func loadServerImage(for asset: RemoteAsset, size: RemoteImageLoader.Size) {
+        imageLoadGeneration &+= 1
+        let requestGeneration = imageLoadGeneration
+        serverImageTask?.cancel()
+        preview.startLoading()
+        serverImageTask = Task {
+            do {
+                let image = try await RemoteImageLoader.shared.image(
+                    for: asset, size: size, connection: settingsManager.remoteConnection
+                )
+                guard isPresented, imageLoadGeneration == requestGeneration else { return }
+                preview.finish(with: image)
+                loadZoomResolutionIfNeeded()
+            } catch {
+                guard isPresented, imageLoadGeneration == requestGeneration else { return }
+                logWarning("Server photo failed to load (\(size.rawValue)): \(error.localizedDescription)", category: .api)
+                preview.finish(with: nil)
+                // Zooming in again retries a failed zoom upgrade.
+                didRequestZoomResolution = false
+            }
+        }
+    }
+
+    private func loadLocalImage(for asset: PHAsset, maxDimension: CGFloat) {
         imageLoadGeneration &+= 1
         let requestGeneration = imageLoadGeneration
         if let requestID = imageRequestID {
@@ -1932,9 +2068,60 @@ struct PhotoDetailView: View {
         }
     }
     
-    private func loadVideo(for asset: PHAsset) {
-        let contentGeneration = assetContentGeneration
+    private func loadVideo(for item: LibraryItem) {
         videoPhase = .loading(progress: nil)
+        switch item {
+        case .local(let asset): loadLocalVideo(for: asset)
+        case .server(let asset): loadServerVideo(for: asset)
+        }
+    }
+
+    private func loadServerVideo(for asset: RemoteAsset) {
+        guard let video = RemoteImageLoader.shared.videoAsset(
+            for: asset, connection: settingsManager.remoteConnection
+        ) else {
+            videoPhase = .failed
+            return
+        }
+        let playerItem = AVPlayerItem(asset: video)
+        playerItemObservation = playerItem.observe(\.status) { observed, _ in
+            guard observed.status == .failed else { return }
+            let errorDescription = observed.error?.localizedDescription ?? "unknown"
+            Task { @MainActor in
+                guard observed === self.player?.currentItem else { return }
+                logWarning("Unable to play server video: \(errorDescription)", category: .api)
+                self.stopPlayer()
+                self.videoPhase = .failed
+            }
+        }
+        videoPhase = .loaded
+        play(playerItem)
+    }
+
+    private func play(_ playerItem: AVPlayerItem) {
+        let avPlayer = AVPlayer(playerItem: playerItem)
+        player = avPlayer
+        playerStatusObservation = avPlayer.observe(\.timeControlStatus) { observed, _ in
+            Task { @MainActor in
+                guard observed === self.player else { return }
+                self.isVideoBuffering = observed.timeControlStatus == .waitingToPlayAtSpecifiedRate
+            }
+        }
+        avPlayer.play()
+        isVideoPlaying = true
+        
+        playerEndObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: playerItem,
+            queue: .main
+        ) { [weak avPlayer] _ in
+            avPlayer?.seek(to: .zero)
+            self.isVideoPlaying = false
+        }
+    }
+
+    private func loadLocalVideo(for asset: PHAsset) {
+        let contentGeneration = assetContentGeneration
         
         let options = PHVideoRequestOptions()
         options.isNetworkAccessAllowed = true
@@ -1955,25 +2142,7 @@ struct PhotoDetailView: View {
                 self.videoPhase = playerItem == nil ? .failed : .loaded
                 
                 if let playerItem = playerItem {
-                    let avPlayer = AVPlayer(playerItem: playerItem)
-                    self.player = avPlayer
-                    self.playerStatusObservation = avPlayer.observe(\.timeControlStatus) { observed, _ in
-                        Task { @MainActor in
-                            guard observed === self.player else { return }
-                            self.isVideoBuffering = observed.timeControlStatus == .waitingToPlayAtSpecifiedRate
-                        }
-                    }
-                    avPlayer.play()
-                    self.isVideoPlaying = true
-                    
-                    self.playerEndObserver = NotificationCenter.default.addObserver(
-                        forName: .AVPlayerItemDidPlayToEndTime,
-                        object: playerItem,
-                        queue: .main
-                    ) { [weak avPlayer] _ in
-                        avPlayer?.seek(to: .zero)
-                        self.isVideoPlaying = false
-                    }
+                    self.play(playerItem)
                 } else {
                     logWarning("Unable to load video: \(errorDescription)", category: .app)
                 }
@@ -2000,14 +2169,61 @@ struct PhotoDetailView: View {
 
     /// Everything only the info panel shows. Loaded when it is opened, not for every
     /// swiped photo: the place name needs a network call and EXIF reads the original.
-    private func loadPanelDetails(for asset: PHAsset) {
-        let contentGeneration = assetContentGeneration
-        guard panelDetailsGeneration != contentGeneration else { return }
-        panelDetailsGeneration = contentGeneration
-        location = asset.location
-        loadFileInfo(for: asset)
+    private func loadPanelDetails(for item: LibraryItem) {
+        guard panelDetailsGeneration != assetContentGeneration else { return }
+        panelDetailsGeneration = assetContentGeneration
+        switch item {
+        case .local(let asset):
+            showLocation(asset.location)
+            loadFileInfo(for: asset)
+            loadCameraDetails(for: asset)
+        case .server(let asset):
+            loadServerDetails(for: asset)
+        }
+    }
 
-        if let loc = location {
+    private func loadServerDetails(for asset: RemoteAsset) {
+        let contentGeneration = assetContentGeneration
+        let connection = settingsManager.remoteConnection
+        didServerDetailsFail = false
+        panelMetadataTask?.cancel()
+        panelMetadataTask = Task {
+            do {
+                let details = try await ImmichAPIService.shared.fetchAssetDetails(
+                    assetId: asset.serverId, serverURL: connection.serverURL, apiKey: connection.accessToken
+                )
+                guard assetContentGeneration == contentGeneration else { return }
+                let exif = details.exifInfo
+                let focal = exif?.focalLength.map { "\(PhotoInfoFormat.trimmed($0)) mm" }
+                let aperture = exif?.fNumber.map(PhotoInfoFormat.aperture)
+                fileName = details.originalFileName
+                fileSize = exif?.fileSizeInByte
+                cameraInfo = PhotoInfoFormat.cameraName(make: exif?.make, model: exif?.model)
+                lensSummary = PhotoInfoFormat.lensSummary(
+                    lensModel: exif?.lensModel, cameraModel: exif?.model, focal: focal, aperture: aperture
+                )
+                exifItems = [
+                    exif?.iso.map { "ISO \($0)" }, focal, aperture, exif?.exposureTime.map { "\($0) s" }
+                ].compactMap { $0 }
+                if let latitude = exif?.latitude, let longitude = exif?.longitude {
+                    showLocation(CLLocation(latitude: latitude, longitude: longitude))
+                }
+            } catch {
+                guard assetContentGeneration == contentGeneration else { return }
+                logWarning("Server photo details failed to load: \(error.localizedDescription)", category: .api)
+                didServerDetailsFail = true
+                // Opening the panel again retries.
+                panelDetailsGeneration = nil
+            }
+            isFileInfoLoaded = true
+            isExifLoaded = true
+        }
+    }
+
+    private func showLocation(_ newLocation: CLLocation?) {
+        let contentGeneration = assetContentGeneration
+        location = newLocation
+        if let loc = newLocation {
             Task.detached(priority: .utility) {
                 let geocoder = CLGeocoder()
                 do {
@@ -2028,7 +2244,10 @@ struct PhotoDetailView: View {
                 } catch { }
             }
         }
-        
+    }
+
+    private func loadCameraDetails(for asset: PHAsset) {
+        let contentGeneration = assetContentGeneration
         panelMetadataTask?.cancel()
         panelMetadataTask = Task.detached(priority: .userInitiated) {
             // Only the header is needed: stream it and stop once EXIF is found.
@@ -2062,27 +2281,13 @@ struct PhotoDetailView: View {
             
             let make = tiff[kCGImagePropertyTIFFMake as String] as? String
             let model = tiff[kCGImagePropertyTIFFModel as String] as? String
-            var cameraName: String?
-            if let model {
-                cameraName = model
-                if let make, !model.lowercased().contains(make.lowercased()) {
-                    cameraName = "\(make) \(model)"
-                }
-            }
-            
-            // Built-in phone lens models repeat the camera name and focal data; only a distinct lens name adds information.
-            let lensModel = exif[kCGImagePropertyExifLensModel as String] as? String
-            let short = [focal.map { "\($0) mm" }, fNumber.map(PhotoInfoFormat.aperture)]
-                .compactMap { $0 }.joined(separator: " ")
-            let lensSummary: String?
-            if let lensModel, !(model.map { lensModel.hasPrefix($0) } ?? false) {
-                lensSummary = lensModel
-            } else {
-                lensSummary = short.isEmpty ? nil : short
-            }
+            let lensSummary = PhotoInfoFormat.lensSummary(
+                lensModel: exif[kCGImagePropertyExifLensModel as String] as? String, cameraModel: model,
+                focal: focal.map { "\($0) mm" }, aperture: fNumber.map(PhotoInfoFormat.aperture)
+            )
             
             let finalItems = items
-            let finalCamera = cameraName
+            let finalCamera = PhotoInfoFormat.cameraName(make: make, model: model)
             await MainActor.run {
                 guard self.assetContentGeneration == contentGeneration else { return }
                 self.exifItems = finalItems
@@ -2116,11 +2321,22 @@ private extension View {
 
 enum PhotoInfoFormat {
     /// "1.78", "2.8", "2": at most two decimals, trailing zeros trimmed, locale-independent.
-    private static func trimmed(_ value: Double) -> String {
+    static func trimmed(_ value: Double) -> String {
         var s = String(format: "%.2f", value)
         while s.hasSuffix("0") { s.removeLast() }
         if s.hasSuffix(".") { s.removeLast() }
         return s
+    }
+    static func cameraName(make: String?, model: String?) -> String? {
+        guard let model else { return nil }
+        guard let make, !model.lowercased().contains(make.lowercased()) else { return model }
+        return "\(make) \(model)"
+    }
+    /// Built-in phone lens models repeat the camera name and focal data; only a distinct lens name adds information.
+    static func lensSummary(lensModel: String?, cameraModel: String?, focal: String?, aperture: String?) -> String? {
+        if let lensModel, !(cameraModel.map { lensModel.hasPrefix($0) } ?? false) { return lensModel }
+        let short = [focal, aperture].compactMap { $0 }.joined(separator: " ")
+        return short.isEmpty ? nil : short
     }
     static func aperture(_ fNumber: Double) -> String { "ƒ\(trimmed(fNumber))" }
     static func shutter(_ seconds: Double) -> String {

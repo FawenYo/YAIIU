@@ -307,6 +307,7 @@
 "syncStatus.checking" = "확인 중";
 "syncStatus.notUploaded" = "업로드되지 않음";
 "syncStatus.uploaded" = "업로드됨";
+"syncStatus.serverOnly" = "서버에만 있음";
 "syncStatus.error" = "확인할 수 없음";
 
 // MARK: - Shared Additions
