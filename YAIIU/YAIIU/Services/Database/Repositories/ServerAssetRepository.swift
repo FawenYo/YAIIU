@@ -739,9 +739,10 @@ final class ServerAssetRepository {
     }
 
     /// Assets of the synced account's timeline that no photo on this device
-    /// stands for, newest first; nil when the database could not be read.
+    /// stands for, newest first; nil before its first sync and when the database
+    /// could not be read.
     func serverOnlyAssets(syncedSince login: Date?) -> [RemoteAsset]? {
-        guard let ownerId = cachedAccount(syncedSince: login) else { return [] }
+        guard let ownerId = cachedAccount(syncedSince: login) else { return nil }
 
         // Digests instead of strings: a large library has hundreds of thousands.
         var localHashes = Set<UInt64>()
@@ -792,7 +793,9 @@ final class ServerAssetRepository {
             candidates.append(Candidate(
                 asset: RemoteAsset(
                     id: id,
-                    creationDate: Date(timeIntervalSince1970: sqlite3_column_double(row, 8)),
+                    // A day number is exact to 0.04 ms, so without rounding a whole
+                    // second can end up in the second, or even the minute, before.
+                    creationDate: Date(timeIntervalSince1970: (sqlite3_column_double(row, 8) * 1_000).rounded() / 1_000),
                     width: sqlite3_column_int(row, 9),
                     height: sqlite3_column_int(row, 10),
                     durationMilliseconds: sqlite3_column_int(row, 11),
@@ -805,17 +808,16 @@ final class ServerAssetRepository {
             ))
         }) else { return nil }
 
-        return candidates
-            .filter { candidate in
-                // The camera writes a RAW and its JPEG with one capture time.
-                candidate.cloudItem.map { !localCloudItems.contains($0) } ?? true
-                    && candidate.rawCaptureTime.map { !photoCaptureTimes.contains($0) } ?? true
-            }
-            .map(\.asset)
-            .sorted {
-                $0.creationDate == $1.creationDate
-                    ? $0.id.uuidString < $1.id.uuidString : $0.creationDate > $1.creationDate
-            }
+        var assets = Array(candidates.lazy.filter { candidate in
+            // The camera writes a RAW and its JPEG with one capture time.
+            candidate.cloudItem.map { !localCloudItems.contains($0) } ?? true
+                && candidate.rawCaptureTime.map { !photoCaptureTimes.contains($0) } ?? true
+        }.map(\.asset))
+        assets.sort {
+            $0.creationDate == $1.creationDate
+                ? $0.id.uuidString < $1.id.uuidString : $0.creationDate > $1.creationDate
+        }
+        return assets
     }
 
     /// The list last passed to `saveServerOnlyAssets`, in the same order.
@@ -828,7 +830,9 @@ final class ServerAssetRepository {
     /// only the rows that differ are written.
     func saveServerOnlyAssets(_ assets: [RemoteAsset]) {
         connection.ensureInitialized()
-        let saved = Set(connection.dbQueue.sync { savedServerOnlyAssetsLocked() })
+        let savedList = connection.dbQueue.sync { savedServerOnlyAssetsLocked() }
+        guard savedList != assets else { return }
+        let saved = Set(savedList)
         let changes = saved.subtracting(assets).map { (asset: $0, isRemoved: true) }
             + assets.filter { !saved.contains($0) }.map { (asset: $0, isRemoved: false) }
         let batchSize = 5_000

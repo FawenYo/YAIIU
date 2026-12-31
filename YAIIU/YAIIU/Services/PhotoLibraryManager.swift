@@ -203,22 +203,6 @@ extension PhotoLibraryEnumeration {
     }
 }
 
-private extension PhotoOrderChange {
-    /// Nil when reading the whole library again is simpler or cheaper.
-    init?(_ changes: PHFetchResultChangeDetails<PHAsset>) {
-        let insertedIndexes = changes.insertedIndexes ?? []
-        guard changes.hasIncrementalChanges, !changes.hasMoves, insertedIndexes.count <= 1_000 else { return nil }
-        let result = changes.fetchResultAfterChanges
-        var inserted: [Int: (identifier: String, creationDate: Date)] = [:]
-        PhotoLibraryEnumeration.forEach(
-            indices: insertedIndexes, objectAt: { result.object(at: $0) }
-        ) { asset, index in
-            inserted[index] = (asset.localIdentifier, asset.creationDate ?? .distantPast)
-        }
-        self.init(removed: changes.removedIndexes ?? [], inserted: inserted)
-    }
-}
-
 /// Manages photo library access with lazy loading for optimal memory performance.
 /// Uses PHFetchResult directly instead of materializing all PHAsset objects into arrays.
 final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChangeObserver {
@@ -266,19 +250,20 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
     /// Local identifiers in fetch order, built on demand for indexed filters
     /// and identity reconciliation. The default grid counts with bounded queries.
     @Published private(set) var orderedLocalIdentifiers = PhotoIdentifierList()
-    /// Capture dates of `orderedLocalIdentifiers`.
-    private(set) var orderedCreationDates: [Date] = []
 
     /// Photos the grid shows although they are only on the server, newest first.
     @Published private(set) var serverAssets: [RemoteAsset] = []
     /// The unfiltered grid.
     @Published private(set) var timeline = LibraryTimeline()
     @MainActor private var serverAssetsTask: Task<Void, Never>?
+    /// State of this device's photos when `serverAssets` was last worked out; nil
+    /// when that has to be done again anyway.
+    @MainActor private var comparedState: [Int]?
     /// Whether the first fetch still has to bring back the list of the last launch.
     @MainActor private var restoresServerAssets = true
     private let serverAssetsSaveQueue = DispatchQueue(label: "PhotoLibraryManager.serverAssets", qos: .utility)
     
-    private var identifierScanTask: Task<(PhotoIdentifierList, [Date])?, Never>?
+    private var identifierScanTask: Task<PhotoIdentifierList?, Never>?
     @MainActor private var identifierScanGeneration: Int?
     @MainActor private var wantsIdentifierSnapshot = false
     private var isFetchScheduled = false
@@ -393,7 +378,6 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
 
         let updatedResult = changes.fetchResultAfterChanges
         let count = updatedResult.count
-        let orderChange = PhotoOrderChange(changes)
 
         // changedIndexes uses after-state positions, including in-place edits.
         // Prefer a pooled indexed lookup; fallback identifiers were gathered
@@ -489,17 +473,18 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
             if !hasIncrementalChanges || awaitingFullReload {
                 self.fullReloadGeneration = generation
             }
-            let hasSnapshot = canReuseIdentifiers || self.applyToSnapshot(
-                snapshotIsReady && self.fetchResult === currentResult ? orderChange : nil, expectedCount: count
-            )
+            if !canReuseIdentifiers {
+                self.orderedIdentifiersGeneration = nil
+                self.orderedLocalIdentifiers = PhotoIdentifierList()
+            }
             self.fetchResultLock.lock()
             self._fetchResult = updatedResult
             self.fetchResultLock.unlock()
             self.assetCount = count
-            if hasSnapshot { self.orderedIdentifiersGeneration = generation }
-            if !canReuseIdentifiers { self.updateTimeline() }
+            self.updateTimeline()
 
-            if hasSnapshot {
+            if canReuseIdentifiers {
+                self.orderedIdentifiersGeneration = generation
                 self.libraryRevision &+= 1
                 return
             }
@@ -692,14 +677,10 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
         // Fetch the lazy PHFetchResult first. `count` is O(1), so the grid can paint
         // immediately via lazy `asset(at:)` access. Enumerating every identifier for a
         // large library takes several seconds and must not block the first paint.
-        let previous = orderedIdentifiersGeneration == assetFetchGeneration ? fetchResult : nil
         let restores = restoresServerAssets
         async let savedServerAssets = restores ? Self.savedServerAssets() : []
-        let (result, orderChange) = await Task.detached(priority: .userInitiated) {
-            let result = PHAsset.fetchAssets(with: Self.libraryFetchOptions())
-            return (result, previous.flatMap {
-                PhotoOrderChange(PHFetchResultChangeDetails(from: $0, to: result, changedObjects: []))
-            })
+        let result = await Task.detached(priority: .userInitiated) {
+            PHAsset.fetchAssets(with: Self.libraryFetchOptions())
         }.value
 
         let lastShown = await savedServerAssets
@@ -709,16 +690,15 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
             serverAssets = lastShown
         }
 
-        let isSnapshotOfPrevious = orderedIdentifiersGeneration == assetFetchGeneration && fetchResult === previous
-        let hasSnapshot = applyToSnapshot(isSnapshotOfPrevious ? orderChange : nil, expectedCount: result.count)
         indexGeneration.recordReload()
         assetFetchGeneration &+= 1
+        orderedIdentifiersGeneration = nil
+        orderedLocalIdentifiers = PhotoIdentifierList()
         fetchResultLock.lock()
         _fetchResult = result
         fetchResultLock.unlock()
 
         assetCount = result.count
-        if hasSnapshot { orderedIdentifiersGeneration = assetFetchGeneration }
         updateTimeline()
         isLoading = false
 
@@ -733,38 +713,12 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
         await AlbumSyncService.shared.syncIfEnabled()
     }
     
-    /// Brings the identifier snapshot to the next fetch without reading the whole
-    /// library again. Without a usable change the snapshot is dropped.
-    @MainActor
-    private func applyToSnapshot(_ change: PhotoOrderChange?, expectedCount: Int) -> Bool {
-        if let change {
-            let (identifiers, dates) = change.applied(to: orderedLocalIdentifiers, orderedCreationDates)
-            if identifiers.count == expectedCount {
-                orderedLocalIdentifiers = identifiers
-                orderedCreationDates = dates
-                return true
-            }
-        }
-        orderedIdentifiersGeneration = nil
-        orderedLocalIdentifiers = PhotoIdentifierList()
-        orderedCreationDates = []
-        return false
-    }
-
     // MARK: - Photos Only on the Server
 
     @MainActor
     private func updateTimeline() {
         guard let fetchResult else { return }
-        if orderedIdentifiersGeneration == assetFetchGeneration {
-            let dates = orderedCreationDates
-            timeline = LibraryTimeline(localCount: assetCount, serverAssets: serverAssets) { dates[$0] }
-        } else {
-            // The identifier snapshot takes seconds in a large library.
-            timeline = LibraryTimeline(localCount: assetCount, serverAssets: serverAssets) {
-                fetchResult.object(at: $0).creationDate ?? .distantPast
-            }
-        }
+        timeline = LibraryTimeline(photos: fetchResult, serverAssets: serverAssets)
     }
 
     @MainActor
@@ -792,61 +746,75 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
     @MainActor
     func removeServerAssets() {
         serverAssetsTask?.cancel()
+        comparedState = nil
         restoresServerAssets = false
         setServerAssets([])
     }
 
-    /// Call after the server list, the library or their comparison changed. Calls
-    /// in quick succession are merged.
+    /// Call whenever the server's list or the photos of this device may have
+    /// changed. Calls in quick succession are merged, and a call does nothing when
+    /// everything is as it was the last time.
     @MainActor
-    func refreshServerAssets() {
+    func refreshServerAssets(serverChanged: Bool = false) {
+        if serverChanged { comparedState = nil }
+        let state = [HashManager.shared.countAffectingStatusGeneration, assetIndexGeneration]
+        guard comparedState != state else { return }
         serverAssetsTask?.cancel()
         serverAssetsTask = Task { [self] in
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled else { return }
-            let login = SharedSettings.shared.initialServerMatch.requiredSince
-            let candidates = await Task.detached(priority: .utility) {
-                DatabaseManager.shared.serverOnlyAssets(syncedSince: login)
-            }.value
-            guard !Task.isCancelled, let candidates else { return }
-            guard !candidates.isEmpty else {
-                setServerAssets([])
-                return
-            }
-
-            requestIdentifierSnapshot()
-            for await generation in $orderedIdentifiersGeneration.values where generation == assetFetchGeneration { break }
-            guard !Task.isCancelled else { return }
-            let identifiers = orderedLocalIdentifiers
-            let dates = orderedCreationDates
-            let statuses = HashManager.shared.syncStatusCache
-            let assets = await Task.detached(priority: .utility) {
-                func second(_ date: Date) -> Int { Int(date.timeIntervalSince1970.rounded(.down)) }
-                // Until a photo is found on the server, a server photo of the same
-                // second can be its copy or an older version of it.
-                var unmatched = Set(Self.hiddenCreationDates().map(second))
-                for index in identifiers.indices where statuses[identifiers.key(at: index)] != .uploaded {
-                    unmatched.insert(second(dates[index]))
-                }
-                return candidates.filter { !unmatched.contains(second($0.creationDate)) }
-            }.value
-            guard !Task.isCancelled else { return }
+            let assets = await Task.detached(priority: .utility) { Self.serverOnlyAssets() }.value
+            guard !Task.isCancelled, let assets else { return }
+            comparedState = state
             setServerAssets(assets)
         }
     }
 
-    /// A photo hidden on this device must not come back through its server copy.
-    /// iOS reports hidden photos only while the Hidden album is unlocked in
-    /// Settings; otherwise only those with a cached hash can be recognized.
-    nonisolated private static func hiddenCreationDates() -> [Date] {
-        let options = PHFetchOptions()
-        options.includeHiddenAssets = true
-        options.predicate = NSPredicate(format: "isHidden == YES")
-        var dates: [Date] = []
-        PhotoLibraryEnumeration.forEach(in: PHAsset.fetchAssets(with: options)) { asset, _ in
-            if let date = asset.creationDate { dates.append(date) }
+    /// Nil while it cannot be told which photos are only on the server.
+    nonisolated private static func serverOnlyAssets() -> [RemoteAsset]? {
+        let login = SharedSettings.shared.initialServerMatch.requiredSince
+        guard var assets = DatabaseManager.shared.serverOnlyAssets(syncedSince: login) else { return nil }
+        guard !assets.isEmpty else { return [] }
+        guard let unmatched = unmatchedCaptureSeconds() else { return nil }
+        assets.removeAll { unmatched.contains(captureSecond($0.creationDate)) }
+        return assets
+    }
+
+    /// When the photos of this device were taken that are not known to be on the
+    /// server. A server photo of the same second can be a copy or an older version.
+    nonisolated private static func unmatchedCaptureSeconds() -> Set<Int>? {
+        var seconds = Set<Int>()
+        func add(_ photos: PHFetchResult<PHAsset>) {
+            PhotoLibraryEnumeration.forEach(in: photos) { asset, _ in
+                if let date = asset.creationDate { seconds.insert(captureSecond(date)) }
+            }
         }
-        return dates
+
+        // A photo hidden on this device must not come back through its server copy.
+        // iOS reports hidden photos only while the Hidden album is unlocked in
+        // Settings; otherwise only those with a cached hash can be recognized.
+        let hidden = PHFetchOptions()
+        hidden.includeHiddenAssets = true
+        hidden.predicate = NSPredicate(format: "isHidden == YES")
+        add(PHAsset.fetchAssets(with: hidden))
+
+        if let identifiers = DatabaseManager.shared.notUploadedVisibleAssets() {
+            // In parts, because a PHFetchResult keeps every asset it has served.
+            for start in stride(from: 0, to: identifiers.count, by: 1_000) {
+                let part = Array(identifiers[start..<min(start + 1_000, identifiers.count)])
+                autoreleasepool { add(PHAsset.fetchAssets(withLocalIdentifiers: part, options: nil)) }
+            }
+        } else if PHPhotoLibrary.authorizationStatus(for: .readWrite) == .limited {
+            // There is no inventory for Limited Photos, so it can be any of them.
+            add(PHAsset.fetchAssets(with: libraryFetchOptions()))
+        } else {
+            return nil
+        }
+        return seconds
+    }
+
+    nonisolated private static func captureSecond(_ date: Date) -> Int {
+        Int(date.timeIntervalSince1970.rounded(.down))
     }
 
     /// Detail can use its original valid positions immediately. Later library
@@ -866,15 +834,13 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
         identifierScanGeneration = generation
         let scanTask = startIdentifierScan(for: result)
         Task { [weak self] in
-            let snapshot = await scanTask.value
+            let identifiers = await scanTask.value
             guard let self, self.assetFetchGeneration == generation,
                   self.fetchResult === result else { return }
             self.identifierScanGeneration = nil
-            guard let (identifiers, dates) = snapshot else { return }
+            guard let identifiers else { return }
             self.orderedLocalIdentifiers = identifiers
-            self.orderedCreationDates = dates
             self.orderedIdentifiersGeneration = generation
-            self.updateTimeline()
             self.libraryRevision &+= 1
         }
     }
@@ -889,18 +855,16 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
     }
 
     @MainActor
-    private func startIdentifierScan(for result: PHFetchResult<PHAsset>) -> Task<(PhotoIdentifierList, [Date])?, Never> {
+    private func startIdentifierScan(for result: PHFetchResult<PHAsset>) -> Task<PhotoIdentifierList?, Never> {
         identifierScanTask?.cancel()
         let expectedCount = result.count
-        let task = Task.detached(priority: .utility) { () -> (PhotoIdentifierList, [Date])? in
+        let task = Task.detached(priority: .utility) { () -> PhotoIdentifierList? in
             // A PHFetchResult caches every batch it has served (~150 MB for a 100k
             // library). Read fixed windows, each from a fresh fetch released right
             // after, so at most one window's batches are alive at once.
             let chunkSize = 10_000
             var identifiers = PhotoIdentifierList()
             identifiers.reserveCapacity(expectedCount)
-            var dates: [Date] = []
-            dates.reserveCapacity(expectedCount)
             var start = 0
             while start < expectedCount {
                 if Task.isCancelled { return nil }
@@ -921,13 +885,12 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
                         shouldStop: { Task.isCancelled }
                     ) { asset, _ in
                         identifiers.append(asset.localIdentifier)
-                        dates.append(asset.creationDate ?? .distantPast)
                     }
                 }
                 guard completed else { return nil }
                 start += chunkSize
             }
-            return (identifiers, dates)
+            return identifiers
         }
         identifierScanTask = task
         return task

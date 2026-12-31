@@ -1203,6 +1203,8 @@ struct PhotoGridView: View {
                 foregroundWorkPreparing = false
                 // Unacknowledged work is prepared again in the foreground.
                 guard !isAppInBackground else { return }
+                // Which photos are uploaded is known once their inventory is complete.
+                manager.refreshServerAssets()
                 if hashManager.hasActivePipeline {
                     // Another legitimate hash run won admission while PhotoKit
                     // was preparing; leave the new work queued for the next pass.
@@ -1773,14 +1775,13 @@ struct PhotoGridView: View {
                 guard !Task.isCancelled, version == self.photoFilterVersion,
                       self.currentFilter == filter,
                       self.photoLibraryManager.assetFetchGeneration == generation,
-                      self.photoLibraryManager.orderedIdentifiersGeneration == generation else { return }
+                      self.photoLibraryManager.orderedIdentifiersGeneration == generation,
+                      let fetchResult = self.photoLibraryManager.fetchResult else { return }
 
-                // Positions match the identifier snapshot of this generation.
-                let dates = self.photoLibraryManager.orderedCreationDates
                 let timeline = LibraryTimeline(
-                    localCount: indices.count,
+                    photos: fetchResult, indices: indices,
                     serverAssets: filter == .favorites ? self.photoLibraryManager.serverAssets.filter(\.isFavorite) : []
-                ) { dates[indices[$0]] }
+                )
                 if self.showingPhotoDetail, self.filteredIndices != indices ||
                     self.filteredTimeline.serverAssets != timeline.serverAssets {
                     // PhotoDetailView stores its PHAsset in @State; dismiss rather
@@ -1792,7 +1793,7 @@ struct PhotoGridView: View {
                 }
                 self.filteredIndices = indices
                 self.filteredTimeline = timeline
-                self.filteredFetchResult = self.photoLibraryManager.fetchResult
+                self.filteredFetchResult = fetchResult
                 self.fetchStorage.filteredIndexGeneration = self.photoLibraryManager.assetIndexGeneration
                 self.filteredIndicesGeneration = generation
                 self.isFilterLoading = false
@@ -2400,7 +2401,7 @@ struct PhotoGridView: View {
             logInfo("Auto sync completed: \(syncResult.syncType), total: \(syncResult.totalAssets), upserted: \(syncResult.upsertedCount), deleted: \(syncResult.deletedCount)", category: .sync)
             
             hashManager.refreshStatusCache()
-            photoLibraryManager.refreshServerAssets()
+            photoLibraryManager.refreshServerAssets(serverChanged: syncResult.hasChanges)
             
         case .failure(let error):
             logError("Auto sync failed: \(error.localizedDescription)", category: .sync)

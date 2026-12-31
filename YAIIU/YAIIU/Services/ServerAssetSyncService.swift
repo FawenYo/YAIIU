@@ -357,6 +357,7 @@ class ServerAssetSyncService {
             upsertedCount: upsertedCount,
             backfilledCount: backfilledCount,
             deletedCount: deletedCount,
+            metadataChangeCount: metadataUpserts + metadataDeletes,
             needsFullSync: false
         )
     }
@@ -508,7 +509,10 @@ struct SyncResult {
     let upsertedCount: Int
     let backfilledCount: Int
     let deletedCount: Int
+    let metadataChangeCount: Int
     let needsFullSync: Bool
+
+    var hasChanges: Bool { upsertedCount + backfilledCount + deletedCount + metadataChangeCount > 0 }
 }
 
 

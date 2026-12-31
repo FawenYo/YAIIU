@@ -75,28 +75,6 @@ final class LibraryTimelineTests: XCTestCase {
         XCTAssertLessThan(oldestRead, 30)
     }
 
-    func testOrderChangeMatchesTheNewLibrary() {
-        func identifier(_ number: Int) -> String { String(format: "00000000-0000-0000-0000-%012d/L0/001", number) }
-        // The second identifier has no compact form, so its position is stored separately.
-        let before = [identifier(5), "legacy", identifier(3), identifier(2)]
-        let after = [identifier(6), "legacy", "new-legacy", identifier(2), identifier(1)]
-        func dates(_ identifiers: [String]) -> [Date] {
-            identifiers.map { Date(timeIntervalSince1970: TimeInterval($0.hashValue)) }
-        }
-        let change = PhotoOrderChange(
-            removed: [0, 2],
-            inserted: Dictionary(uniqueKeysWithValues: [0, 2, 4].map { position in
-                (position, (identifier: after[position], creationDate: dates(after)[position]))
-            })
-        )
-
-        let (identifiers, creationDates) = change.applied(to: PhotoIdentifierList(before), dates(before))
-
-        XCTAssertEqual(Array(identifiers), after)
-        XCTAssertEqual(creationDates, dates(after))
-        XCTAssertEqual(identifiers.firstIndex(of: "legacy"), 1)
-    }
-
     func testStableDigestIsTheSameInEveryLaunch() {
         // Published FNV-1a test vectors.
         XCTAssertEqual(StableDigest.of(""), 0xcbf2_9ce4_8422_2325)

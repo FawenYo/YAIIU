@@ -743,13 +743,14 @@ final class ServerAssetRepositoryTests: XCTestCase {
 
     /// `second` is the capture time within one minute.
     private func timelineRecord(
-        _ number: Int, second: Int, checksum: String? = nil, source: String? = nil, file: String = "IMG.HEIC",
-        type: String = "IMAGE", cloud: String? = nil, owner: String = "owner-1", visibility: String? = "timeline"
+        _ number: Int, second: Int, fraction: String = "250", checksum: String? = nil, source: String? = nil,
+        file: String = "IMG.HEIC", type: String = "IMAGE", cloud: String? = nil, owner: String = "owner-1",
+        visibility: String? = "timeline"
     ) -> ServerAssetRecord {
         var record = ServerAssetRecord(
             immichId: serverId(number), checksum: checksum ?? "server-\(number)", sourceChecksum: source,
             originalFilename: file, assetType: type,
-            updatedAt: String(format: "2026-12-01T00:00:%02d.250Z", second), iCloudId: cloud, ownerId: owner
+            updatedAt: String(format: "2026-12-01T00:00:%02d.\(fraction)Z", second), iCloudId: cloud, ownerId: owner
         )
         if let visibility {
             record.display = ServerAssetDisplay(
@@ -790,7 +791,7 @@ final class ServerAssetRepositoryTests: XCTestCase {
             timelineRecord(12, second: 12, file: "clip.mp4", type: "VIDEO"),
             timelineRecord(13, second: 13, visibility: nil),
         ]))
-        XCTAssertEqual(repository.serverOnlyAssets(syncedSince: nil), [], "no account has been synced yet")
+        XCTAssertNil(repository.serverOnlyAssets(syncedSince: nil), "no account has been synced yet")
         // Whole seconds are read back from the database unchanged.
         let login = Date(timeIntervalSince1970: 1_800_000_000)
         saveSyncedAccount(at: login)
@@ -804,15 +805,29 @@ final class ServerAssetRepositoryTests: XCTestCase {
         XCTAssertEqual(assets.map(\.imageVersion), [-12, -8, -6])
         XCTAssertEqual(assets[0].width, 40)
         XCTAssertEqual(assets[0].height, 30)
-        let captured = try Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse("2026-12-01T00:00:12.250Z")
-        XCTAssertEqual(assets[0].creationDate.timeIntervalSince(captured), 0, accuracy: 0.001)
 
         // Until the new login has synced, the cache may hold another account.
-        XCTAssertEqual(repository.serverOnlyAssets(syncedSince: login.addingTimeInterval(1)), [])
+        XCTAssertNil(repository.serverOnlyAssets(syncedSince: login.addingTimeInterval(1)))
 
         // Deleting the photo from the device leaves only the server copy.
         execute("DELETE FROM hash_cache WHERE asset_id = 'local-3';")
         XCTAssertEqual(repository.serverOnlyAssets(syncedSince: nil)?.last?.serverId, serverId(3))
+    }
+
+    /// Photos taken in the same second are compared, and the viewer shows the minute.
+    func testServerOnlyAssetsKeepTheExactCaptureTime() throws {
+        XCTAssertTrue(repository.saveServerAssets((0..<120).map {
+            timelineRecord($0 + 1, second: $0 % 60, fraction: $0 < 60 ? "000" : "999")
+        }))
+        saveSyncedAccount()
+
+        let assets = try XCTUnwrap(repository.serverOnlyAssets(syncedSince: nil))
+
+        let minute = try Date.ISO8601FormatStyle().parse("2026-12-01T00:00:00Z").timeIntervalSince1970
+        let expected = (0..<60).flatMap { [minute + Double($0), minute + Double($0) + 0.999] }
+        XCTAssertEqual(
+            assets.map(\.creationDate).sorted(), expected.map { Date(timeIntervalSince1970: $0) }
+        )
     }
 
     func testServerOnlyAssetsReadEveryPage() {
@@ -1115,6 +1130,7 @@ final class ServerAssetRepositoryTests: XCTestCase {
         ]))
         // An interrupted baseline must NEVER expose its partial count.
         XCTAssertNil(hashRepository.countNotUploadedVisibleAssets())
+        XCTAssertNil(hashRepository.notUploadedVisibleAssets())
         XCTAssertTrue(hashRepository.finishLocalPhotoInventoryBootstrap())
         XCTAssertTrue(hashRepository.isLocalPhotoInventoryReady())
         XCTAssertEqual(hashRepository.countNotUploadedVisibleAssets(), 1)
@@ -1258,8 +1274,9 @@ final class ServerAssetRepositoryTests: XCTestCase {
             INSERT INTO server_assets_cache(immich_id, checksum, synced_at)
             VALUES ('remote', 'remote-sha', 10);
             """)
-        // raw-partial, pending (unchecked with a server cache), new (no hash).
+        // Pending is unchecked with a server cache; new has no hash.
         XCTAssertEqual(hashRepository.countNotUploadedVisibleAssets(), 3)
+        XCTAssertEqual(hashRepository.notUploadedVisibleAssets()?.sorted(), ["new", "pending", "raw-partial"])
         execute("DELETE FROM server_assets_cache;")
         XCTAssertEqual(hashRepository.countNotUploadedVisibleAssets(), 2)
         execute("UPDATE hash_cache SET raw_on_server = 1 WHERE asset_id = 'raw-partial';")

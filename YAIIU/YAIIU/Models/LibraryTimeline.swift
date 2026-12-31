@@ -79,6 +79,15 @@ struct LibraryTimeline {
     }
 }
 
+extension LibraryTimeline {
+    /// `indices` are the positions of the displayed photos in `photos`; nil displays all of them.
+    init(photos: PHFetchResult<PHAsset>, indices: [Int]? = nil, serverAssets: [RemoteAsset]) {
+        self.init(localCount: indices?.count ?? photos.count, serverAssets: serverAssets) {
+            photos.object(at: indices?[$0] ?? $0).creationDate ?? .distantPast
+        }
+    }
+}
+
 /// A photo or video opened in the viewer.
 enum LibraryItem: Identifiable {
     case local(PHAsset)
