@@ -80,7 +80,8 @@ public enum LogFormatter {
     
     /// Regex pattern for parsing unified log format.
     /// Captures: (1) timestamp, (2) level char, (3) category, (4) message
-    public static let unifiedLogPattern = #"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}) \[([DIWE])\] \[([^\]]+)\] (.+)$"#
+    /// `(?s)` lets a message contain other line separators than the newline that ends an entry.
+    public static let unifiedLogPattern = #"(?s)^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}) \[([DIWE])\] \[([^\]]+)\] (.+)$"#
     
     private static let unifiedLogRegex = try! NSRegularExpression(pattern: unifiedLogPattern)
     

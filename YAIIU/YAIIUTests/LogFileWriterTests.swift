@@ -106,4 +106,17 @@ final class LogFileWriterTests: XCTestCase {
         service.clearLogs()
         XCTAssertFalse(service.getAllMergedLogEntries().contains { $0.level >= .warning })
     }
+
+    func testServerErrorsKeepEveryLineWhenReadFromTheFile() {
+        let service = LogService(logFileURL: fileURL, backgroundLogFileURL: nil)
+        let separator = "one\u{2028}two\rthree"
+        service.log("HTTP 502 - <html>\r\n\r\n<body>\r\n", level: .error, category: .api)
+        service.log("first\n\nthird", level: .error, category: .api)
+        service.log(separator, level: .error, category: .api)
+
+        XCTAssertEqual(
+            service.getAllMergedLogEntries().map(\.message),
+            ["HTTP 502 - <html>\n\n<body>\n", "first\n\nthird", separator]
+        )
+    }
 }

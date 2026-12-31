@@ -152,9 +152,11 @@ class LogService {
         /// Further lines of the message that is read next.
         var continuation: [String] = []
         
-        for line in String(decoding: data, as: UTF8.self).split(separator: "\n").reversed() {
+        // Split as bytes: "\r\n" is a single Character, which does not equal "\n".
+        let lines = data.dropLast().split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
+        for bytes in lines.reversed() {
             if let limit, entries.count >= limit { break }
-            let line = String(line)
+            let line = String(decoding: bytes.last == UInt8(ascii: "\r") ? bytes.dropLast() : bytes, as: UTF8.self)
             guard var entry = LogFormatter.parseLogLine(line).map(LogEntry.init) ?? parseLegacyLogLine(line) else {
                 continuation.append(line)
                 continue
