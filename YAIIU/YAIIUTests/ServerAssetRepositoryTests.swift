@@ -770,7 +770,8 @@ final class ServerAssetRepositoryTests: XCTestCase {
     func testServerOnlyAssetsLeaveOutWhatThisDeviceHas() throws {
         execute("""
             INSERT INTO hash_cache (asset_id, sha1_hash, raw_hash, calculated_at)
-            VALUES ('local-1', 'hash-1', NULL, 0), ('local-3', 'hash-3', NULL, 0), ('local-5', 'hash-5', 'raw-5', 0);
+            VALUES ('local-1', 'hash-1', NULL, 0), ('local-3', 'hash-3', NULL, 0), ('local-5', 'hash-5', 'raw-5', 0),
+                   ('local-14', 'hash-14', NULL, 0);
             """)
         uploadRepository.recordUploadedAsset(
             localIdentifier: "local-4", resourceType: "primary", filename: "IMG.HEIC", immichId: serverId(4)
@@ -790,6 +791,12 @@ final class ServerAssetRepositoryTests: XCTestCase {
             timelineRecord(11, second: 11, owner: "partner"),
             timelineRecord(12, second: 12, file: "clip.mp4", type: "VIDEO"),
             timelineRecord(13, second: 13, visibility: nil),
+            // The version this device has is archived, another one is not.
+            timelineRecord(14, second: 14, checksum: "hash-14", cloud: "THIS-PHONE:001:GUID-14", visibility: "archive"),
+            timelineRecord(15, second: 15, cloud: "OTHER-PHONE:001:GUID-14"),
+            // An archived photo does not stand for the RAW file that is still in the timeline.
+            timelineRecord(16, second: 16, visibility: "archive"),
+            timelineRecord(17, second: 16, file: "IMG.DNG"),
         ]))
         XCTAssertNil(repository.serverOnlyAssets(syncedSince: nil), "no account has been synced yet")
         // Whole seconds are read back from the database unchanged.
@@ -798,11 +805,11 @@ final class ServerAssetRepositoryTests: XCTestCase {
 
         let assets = try XCTUnwrap(repository.serverOnlyAssets(syncedSince: login))
 
-        XCTAssertEqual(assets.map(\.serverId), [serverId(12), serverId(8), serverId(6)])
-        XCTAssertEqual(assets.map(\.isVideo), [true, false, false])
-        XCTAssertEqual(assets.map(\.isFavorite), [false, false, true])
-        XCTAssertEqual(assets.map(\.duration), [1.5, 0, 0])
-        XCTAssertEqual(assets.map(\.imageVersion), [-12, -8, -6])
+        XCTAssertEqual(assets.map(\.serverId), [serverId(17), serverId(12), serverId(8), serverId(6)])
+        XCTAssertEqual(assets.map(\.isVideo), [false, true, false, false])
+        XCTAssertEqual(assets.map(\.isFavorite), [false, false, false, true])
+        XCTAssertEqual(assets.map(\.duration), [0, 1.5, 0, 0])
+        XCTAssertEqual(assets.map(\.imageVersion), [-17, -12, -8, -6])
         XCTAssertEqual(assets[0].width, 40)
         XCTAssertEqual(assets[0].height, 30)
 

@@ -767,9 +767,9 @@ final class ServerAssetRepository {
             SELECT id, immich_id, checksum, source_checksum, \(DatabaseSchema.iCloudGuid), original_filename,
                    asset_type, updated_at, (julianday(updated_at) - 2440587.5) * 86400.0,
                    width, height, duration_ms, is_favorite, image_version,
-                   EXISTS (SELECT 1 FROM uploaded_assets u WHERE u.immich_id = s.immich_id)
+                   EXISTS (SELECT 1 FROM uploaded_assets u WHERE u.immich_id = s.immich_id), visibility = 'timeline'
             FROM server_assets_cache s
-            WHERE id > ? AND visibility = 'timeline' AND owner_id = ?3
+            WHERE id > ? AND visibility != 'hidden' AND owner_id = ?3
             ORDER BY id LIMIT ?2;
             """
         guard readInPages(sql, ownerId: ownerId, row: { row in
@@ -779,7 +779,9 @@ final class ServerAssetRepository {
             let fileExtension = sqlite3_column_text(row, 5)
                 .map { (String(cString: $0) as NSString).pathExtension.lowercased() } ?? ""
             let isRAW = HashService.rawIdentifiers.contains(fileExtension)
-            if !isVideo && !isRAW { photoCaptureTimes.insert(StableDigest.of(captureTime)) }
+            // An archived version can be the one this device has.
+            let isInTimeline = sqlite3_column_int(row, 15) != 0
+            if isInTimeline && !isVideo && !isRAW { photoCaptureTimes.insert(StableDigest.of(captureTime)) }
 
             let cloudItem = sqlite3_column_text(row, 4).flatMap { $0.pointee == 0 ? nil : StableDigest.of($0) }
             let isOnDevice = sqlite3_column_int(row, 14) != 0 || [Int32(2), 3].contains { column in
@@ -789,7 +791,7 @@ final class ServerAssetRepository {
                 if let cloudItem { localCloudItems.insert(cloudItem) }
                 return
             }
-            guard let id = UUID(uuidString: String(cString: idText)) else { return }
+            guard isInTimeline, let id = UUID(uuidString: String(cString: idText)) else { return }
             candidates.append(Candidate(
                 asset: RemoteAsset(
                     id: id,

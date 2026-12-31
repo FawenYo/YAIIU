@@ -1106,14 +1106,8 @@ struct PhotoDetailView: View {
             }
             if wasEdited {
                 // Fetch result change details report content/metadata edits even
-                // when an asset remains at the exact same index. The previous
-                // image stays up until the edited one is ready.
-                let previousImage = preview.image
-                cleanupCurrentAsset()
-                resetAssetStates()
-                currentItem = .local(updatedAsset)
-                currentContentRevision = updatedContentRevision
-                loadCurrentAsset(placeholder: previousImage)
+                // when an asset remains at the exact same index.
+                reloadEdited(.local(updatedAsset), revision: updatedContentRevision)
             } else {
                 currentItem = .local(updatedAsset)
                 currentContentRevision = updatedContentRevision
@@ -1128,12 +1122,9 @@ struct PhotoDetailView: View {
         switch currentItem {
         case .server(let asset):
             position = timeline.position(of: .server(asset))
-            // Server photos are missing only for as long as the library is read again.
-            if position == nil, photoLibraryManager.serverAssets.contains(where: { $0.id == asset.id }) { return }
         case .local(let asset):
-            guard photoLibraryManager.orderedIdentifiersGeneration == photoLibraryManager.assetFetchGeneration,
-                  let index = photoLibraryManager.orderedLocalIdentifiers.firstIndex(of: asset.localIdentifier)
-            else { return }
+            // A photo that left the library is handled with the identifier snapshot.
+            guard let index = photoLibraryManager.fetchResult?.index(of: asset), index != NSNotFound else { return }
             position = timeline.position(of: .local(index))
         }
         guard let position else {
@@ -1141,7 +1132,22 @@ struct PhotoDetailView: View {
             return
         }
         currentIndex = position
-        loadNeighborPreviews()
+        if case .server(let shown) = currentItem, case .server(let latest) = timeline[position],
+           latest.imageVersion != shown.imageVersion {
+            reloadEdited(.server(latest))
+        } else {
+            loadNeighborPreviews()
+        }
+    }
+
+    /// The previous image stays up until the edited one is ready.
+    private func reloadEdited(_ item: LibraryItem, revision: PhotoAssetContentRevision? = nil) {
+        let previousImage = preview.image
+        cleanupCurrentAsset()
+        resetAssetStates()
+        currentItem = item
+        currentContentRevision = revision
+        loadCurrentAsset(placeholder: previousImage)
     }
     
     private func loadAssetAtCurrentIndex(slidIn: NeighborPreview? = nil) {
