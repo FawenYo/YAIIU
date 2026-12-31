@@ -168,26 +168,16 @@ public final class LogFileWriter: @unchecked Sendable {
         self.queue = DispatchQueue(label: queueLabel, qos: .utility)
     }
     
-    /// Append a formatted log entry to the file.
+    /// Append a log entry to the file. It is formatted on the writer's queue, not by the caller.
     public func append(
         timestamp: Date = Date(),
         level: LogLevel,
         category: String,
         message: String
     ) {
-        let entry = LogFormatter.formatLogEntry(
-            timestamp: timestamp,
-            level: level,
-            category: category,
-            message: message
-        )
-        appendLine(entry)
-    }
-    
-    /// Append a raw line to the log file.
-    public func appendLine(_ line: String) {
-        let data = Data((line + "\n").utf8)
-        queue.async { [self] in write(data) }
+        queue.async { [self] in
+            write(Self.line(timestamp: timestamp, level: level, category: category, message: message))
+        }
     }
     
     /// Append synchronously (blocks until write(2) completes, so the line survives a process kill).
@@ -197,14 +187,13 @@ public final class LogFileWriter: @unchecked Sendable {
         category: String,
         message: String
     ) {
-        let entry = LogFormatter.formatLogEntry(
-            timestamp: timestamp,
-            level: level,
-            category: category,
-            message: message
-        )
-        let data = Data((entry + "\n").utf8)
+        let data = Self.line(timestamp: timestamp, level: level, category: category, message: message)
         queue.sync { write(data) }
+    }
+    
+    /// Returns once everything appended so far is in the file.
+    public func waitForWrites() {
+        queue.sync {}
     }
     
     /// Delete the file after all previously queued writes.
@@ -213,23 +202,6 @@ public final class LogFileWriter: @unchecked Sendable {
             closeHandle()
             try? FileManager.default.removeItem(at: fileURL)
         }
-    }
-    
-    /// Read at most the last `maxBytes` of a file, dropping a leading partial line.
-    public static func readTail(of url: URL, maxBytes: UInt64) -> Data? {
-        guard let reader = try? FileHandle(forReadingFrom: url) else { return nil }
-        defer { try? reader.close() }
-        guard let size = try? reader.seekToEnd() else { return nil }
-        guard size > maxBytes else {
-            guard (try? reader.seek(toOffset: 0)) != nil else { return nil }
-            return try? reader.readToEnd()
-        }
-        // Read one byte before the tail: the first line is partial only when
-        // that byte is not a newline.
-        guard (try? reader.seek(toOffset: size - maxBytes - 1)) != nil,
-              let data = try? reader.readToEnd(),
-              let newline = data.firstIndex(of: UInt8(ascii: "\n")) else { return Data() }
-        return data[data.index(after: newline)...]
     }
     
     /// Complete lines written after `offset`, which advances past them. A line still
@@ -244,6 +216,13 @@ public final class LogFileWriter: @unchecked Sendable {
         guard let newline = unread.lastIndex(of: UInt8(ascii: "\n")) else { return nil }
         offset = newline + 1
         return unread[...newline]
+    }
+    
+    private static func line(timestamp: Date, level: LogLevel, category: String, message: String) -> Data {
+        let entry = LogFormatter.formatLogEntry(
+            timestamp: timestamp, level: level, category: category, message: message
+        )
+        return Data((entry + "\n").utf8)
     }
     
     // MARK: - Private (queue only)

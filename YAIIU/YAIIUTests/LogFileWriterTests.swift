@@ -18,25 +18,19 @@ final class LogFileWriterTests: XCTestCase {
     func testAppendsAreNeverTruncatedAndResumeAfterRemoval() throws {
         let writer = LogFileWriter(fileURL: fileURL)
         for index in 0..<2_000 {
-            writer.appendLine(String(format: "line-%04d", index))
+            writer.append(level: .info, category: "Test", message: String(format: "line-%04d", index))
         }
         // appendSync drains the serial queue, so all async appends are on disk.
         writer.appendSync(level: .info, category: "Test", message: "last")
         let lines = try String(contentsOf: fileURL, encoding: .utf8).split(separator: "\n")
         XCTAssertEqual(lines.count, 2_001)
-        XCTAssertEqual(lines.first, "line-0000")
+        XCTAssertTrue(lines[0].hasSuffix("line-0000"))
 
         writer.removeFile()
         writer.appendSync(level: .info, category: "Test", message: "fresh")
         let fresh = try String(contentsOf: fileURL, encoding: .utf8).split(separator: "\n")
         XCTAssertEqual(fresh.count, 1)
         XCTAssertTrue(fresh[0].hasSuffix("fresh"))
-    }
-
-    func testReadTailDropsLeadingPartialLine() throws {
-        try Data("alpha\nbravo\ncharlie\n".utf8).write(to: fileURL)
-        let tail = try XCTUnwrap(LogFileWriter.readTail(of: fileURL, maxBytes: 10))
-        XCTAssertEqual(String(decoding: tail, as: UTF8.self), "charlie\n")
     }
 
     func testReadNewLinesResumesWaitsForCompleteLinesAndRestartsAfterRemoval() throws {
@@ -67,9 +61,49 @@ final class LogFileWriterTests: XCTestCase {
         XCTAssertEqual(seconds(LogViewerViewModel.merge([entry(4), entry(6)], into: current)), [6, 5, 4, 3])
     }
 
-    func testReadTailKeepsFirstLineStartingExactlyAtOffset() throws {
-        try Data("alpha\nbravo\ncharlie\n".utf8).write(to: fileURL)
-        let tail = try XCTUnwrap(LogFileWriter.readTail(of: fileURL, maxBytes: 14))
-        XCTAssertEqual(String(decoding: tail, as: UTF8.self), "bravo\ncharlie\n")
+    func testAppLogIsReadFromItsEndAndThenFollowed() throws {
+        let earlier = (0..<60_000).map { String(format: "2026-12-01 10:00:00.000 [I] [App] line-%05d", $0) }
+        try Data((earlier.joined(separator: "\n") + "\n").utf8).write(to: fileURL)
+        let service = LogService(logFileURL: fileURL, backgroundLogFileURL: nil)
+        service.log("new", level: .error, category: .app)
+
+        var cursor = LogCursor()
+        let entries = service.mergedLogEntries(after: &cursor)
+
+        XCTAssertEqual(entries.suffix(2).map(\.message), ["line-59999", "new"])
+        XCTAssertLessThan(entries.count, earlier.count)
+        XCTAssertGreaterThan(entries.count, 40_000)
+        // The line that was cut off is counted, but it is not an entry.
+        XCTAssertEqual(service.getTotalLogCount(), entries.count + 1)
+
+        XCTAssertTrue(service.mergedLogEntries(after: &cursor).isEmpty)
+        service.log("newer", level: .error, category: .app)
+        XCTAssertEqual(service.mergedLogEntries(after: &cursor).map(\.message), ["newer"])
+    }
+
+    func testBothLogsKeepMessagesOfSeveralLinesAndTheirLevel() throws {
+        let backgroundURL = fileURL.appendingPathExtension("background")
+        defer { try? FileManager.default.removeItem(at: backgroundURL) }
+        try Data("""
+            2026-12-01 10:00:00.000 [E] [API] failed
+            <html>
+            2026-12-01 10:00:02.000 [I] [App] info
+            more info
+            2026-12-01 10:00:03.000 [W] [App] last
+
+            """.utf8).write(to: fileURL)
+        try Data("2026-12-01 10:00:01.000 [E] [BackgroundUpload] first\nsecond\nthird\n".utf8).write(to: backgroundURL)
+        let service = LogService(logFileURL: fileURL, backgroundLogFileURL: backgroundURL)
+
+        var cursor = LogCursor()
+        XCTAssertEqual(
+            service.mergedLogEntries(after: &cursor, level: .warning).map(\.message),
+            ["failed\n<html>", "first\nsecond\nthird", "last"]
+        )
+        cursor = LogCursor()
+        XCTAssertEqual(service.mergedLogEntries(after: &cursor, limit: 2).map(\.message), ["info\nmore info", "last"])
+
+        service.clearLogs()
+        XCTAssertFalse(service.getAllMergedLogEntries().contains { $0.level >= .warning })
     }
 }
