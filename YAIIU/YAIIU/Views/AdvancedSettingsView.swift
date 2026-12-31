@@ -80,8 +80,8 @@ struct AdvancedSettingsView: View {
     private func exportLogs() {
         logInfo("User requested log export", category: .app)
         // Export all merged logs (app + background upload)
-        if let url = LogService.shared.exportAllLogsToFile() {
-            exportedLogURL = url
+        Task {
+            exportedLogURL = await Task.detached { LogService.shared.exportAllLogsToFile() }.value
         }
     }
 
