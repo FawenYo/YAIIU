@@ -12,9 +12,9 @@ final class LibraryTimelineTests: XCTestCase {
     /// Compares every lookup with a plain sorted list.
     private func check(local: [TimeInterval], server: [TimeInterval], line: UInt = #line) {
         let assets = server.map(serverAsset)
-        let timeline = LibraryTimeline(
-            localDates: local.map { Date(timeIntervalSince1970: $0) }, serverAssets: assets
-        )
+        let timeline = LibraryTimeline(localCount: local.count, serverAssets: assets) {
+            Date(timeIntervalSince1970: local[$0])
+        }
         var photos: [(date: TimeInterval, order: Int, name: String)] = []
         for (index, date) in local.enumerated() { photos.append((date, photos.count, "local-\(index)")) }
         for (index, date) in server.enumerated() { photos.append((date, photos.count, "server-\(index)")) }
@@ -58,8 +58,21 @@ final class LibraryTimelineTests: XCTestCase {
     }
 
     func testUnknownServerPhotoHasNoPosition() {
-        let timeline = LibraryTimeline(localDates: [Date()], serverAssets: [serverAsset(at: 1)])
+        let timeline = LibraryTimeline(localCount: 1, serverAssets: [serverAsset(at: 1)]) { _ in Date() }
         XCTAssertNil(timeline.position(of: .server(serverAsset(at: 1))))
+    }
+
+    /// Reading the dates of a large library takes seconds, which a launch must not wait for.
+    func testFirstScreenReadsOnlyTheNewestDates() {
+        let assets = (0..<1_000).map { serverAsset(at: -2 * TimeInterval($0)) }
+        var oldestRead = 0
+        let timeline = LibraryTimeline(localCount: 100_000, serverAssets: assets) { index in
+            oldestRead = max(oldestRead, index)
+            return Date(timeIntervalSince1970: -TimeInterval(index))
+        }
+        for position in 0..<30 { _ = timeline[position] }
+        XCTAssertEqual(timeline.count, 101_000)
+        XCTAssertLessThan(oldestRead, 30)
     }
 
     func testOrderChangeMatchesTheNewLibrary() {

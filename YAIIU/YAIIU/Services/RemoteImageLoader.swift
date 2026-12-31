@@ -39,11 +39,9 @@ final class RemoteImageLoader: NSObject, URLSessionTaskDelegate {
     }
 
     private let thumbnails = NSCache<NSString, UIImage>()
-    private let urlCache = URLCache(
-        memoryCapacity: 0,
-        diskCapacity: 512 * 1024 * 1024,
-        directory: URL.cachesDirectory.appending(path: "RemoteImages")
-    )
+    /// Apart from the larger pictures, which would push them out of a shared cache.
+    private let thumbnailFiles = RemoteImageLoader.fileCache("RemoteThumbnails")
+    private let pictureFiles = RemoteImageLoader.fileCache("RemoteImages")
     private lazy var session: URLSession = {
         let configuration = URLSessionConfiguration.default
         // Loads store their files themselves: URLSession can still store a response
@@ -75,16 +73,29 @@ final class RemoteImageLoader: NSObject, URLSessionTaskDelegate {
         thumbnails.object(forKey: Self.thumbnailKey(asset))
     }
 
+    /// A thumbnail downloaded before; nil when it has to come from the server.
+    func savedThumbnail(for asset: RemoteAsset) async -> UIImage? {
+        try? await load(asset, size: .thumbnail, request: nil)
+    }
+
     func image(for asset: RemoteAsset, size: Size, connection: RemoteConnection) async throws -> UIImage {
         var request = URLRequest(url: try Self.imageURL(for: asset, size: size, serverURL: connection.serverURL))
         request.setValue("Bearer \(connection.accessToken)", forHTTPHeaderField: "Authorization")
+        return try await load(asset, size: size, request: request)
+    }
 
+    /// Without a request only a file saved on this device is used.
+    private func load(_ asset: RemoteAsset, size: Size, request: URLRequest?) async throws -> UIImage {
+        let files = size == .thumbnail ? thumbnailFiles : pictureFiles
+        let file = Self.fileKey(for: asset, size: size)
         // Detached because decoding must never run on the main actor.
-        let load = Task.detached(priority: .userInitiated) { [session, urlCache, request] in
-            if let cached = urlCache.cachedResponse(for: request),
-               let image = Self.decode(cached.data, maxPixelSize: size.maxPixelSize) {
+        let load = Task.detached(priority: .userInitiated) { [session] in
+            try Task.checkCancellation()
+            if let saved = files.cachedResponse(for: file),
+               let image = Self.decode(saved.data, maxPixelSize: size.maxPixelSize) {
                 return image
             }
+            guard let request else { throw URLError(.cannotLoadFromNetwork) }
             let (data, response) = try await session.data(for: request)
             guard let status = (response as? HTTPURLResponse)?.statusCode else { throw ImmichAPIError.invalidResponse }
             guard status == 200 else { throw ImmichAPIError.serverError(statusCode: status, message: "") }
@@ -92,7 +103,7 @@ final class RemoteImageLoader: NSObject, URLSessionTaskDelegate {
             guard let image = Self.decode(data, maxPixelSize: size.maxPixelSize) else {
                 throw ImmichAPIError.invalidResponse
             }
-            urlCache.storeCachedResponse(CachedURLResponse(response: response, data: data), for: request)
+            files.storeCachedResponse(CachedURLResponse(response: response, data: data), for: file)
             return image
         }
         loads.insert(load)
@@ -129,12 +140,17 @@ final class RemoteImageLoader: NSObject, URLSessionTaskDelegate {
         loads.removeAll()
         ended.forEach { $0.cancel() }
         thumbnails.removeAllObjects()
-        urlCache.removeAllCachedResponses()
+        removeFiles()
         Task {
             // A load that was just finishing can still store its file.
             for load in ended { _ = await load.result }
-            urlCache.removeAllCachedResponses()
+            removeFiles()
         }
+    }
+
+    private func removeFiles() {
+        thumbnailFiles.removeAllCachedResponses()
+        pictureFiles.removeAllCachedResponses()
     }
 
     // MARK: - URLSessionTaskDelegate
@@ -172,8 +188,24 @@ final class RemoteImageLoader: NSObject, URLSessionTaskDelegate {
         "\(asset.serverId)_\(asset.imageVersion)" as NSString
     }
 
-    /// The version makes the address change with the picture, so an edited photo
-    /// is never answered from the disk cache.
+    private static func fileCache(_ directory: String) -> URLCache {
+        URLCache(
+            memoryCapacity: 0,
+            diskCapacity: 256 * 1024 * 1024,
+            directory: URL.cachesDirectory.appending(path: directory)
+        )
+    }
+
+    /// Leaves out the server's address, which changes with the Wi-Fi network. The
+    /// version changes with the picture, so an edited photo is loaded again.
+    private static func fileKey(for asset: RemoteAsset, size: Size) -> URLRequest {
+        URLRequest(url: URL(
+            string: "https://immich.invalid/\(asset.serverId)/\(size.rawValue)?c=\(asset.imageVersion)"
+        )!)
+    }
+
+    /// The version keeps caches between the app and the server from answering
+    /// with the picture from before an edit.
     private static func imageURL(for asset: RemoteAsset, size: Size, serverURL: String) throws -> URL {
         guard var components = URLComponents(string: "\(serverURL)/api/assets/\(asset.serverId)/thumbnail") else {
             throw ImmichAPIError.invalidURL

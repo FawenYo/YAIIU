@@ -442,6 +442,14 @@ final class DatabaseManager {
         serverRepo.serverOnlyAssets(syncedSince: login)
     }
     
+    func savedServerOnlyAssets(syncedSince login: Date?) -> [RemoteAsset] {
+        serverRepo.savedServerOnlyAssets(syncedSince: login)
+    }
+    
+    func saveServerOnlyAssets(_ assets: [RemoteAsset]) {
+        serverRepo.saveServerOnlyAssets(assets)
+    }
+    
     func getServerAssetsCacheCount() -> Int {
         serverRepo.getServerAssetsCacheCount()
     }

@@ -356,7 +356,7 @@ struct ServerThumbnailView: View {
 
     @State private var thumbnail: UIImage?
 
-    /// Waits before each attempt. The first keeps fast scrolling from requesting
+    /// Waits before each download. The first keeps fast scrolling from requesting
     /// every photo on the way.
     private static let attemptDelays: [Duration] = [.milliseconds(150), .seconds(2), .seconds(6)]
 
@@ -384,20 +384,23 @@ struct ServerThumbnailView: View {
     private func loadThumbnail() async {
         thumbnail = RemoteImageLoader.shared.cachedThumbnail(for: asset)
         guard thumbnail == nil else { return }
-        for delay in Self.attemptDelays {
+        var image = await RemoteImageLoader.shared.savedThumbnail(for: asset)
+        for delay in Self.attemptDelays where image == nil {
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
             do {
-                thumbnail = try await RemoteImageLoader.shared.image(
+                image = try await RemoteImageLoader.shared.image(
                     for: asset, size: .thumbnail, connection: connection()
                 )
-                return
             } catch is URLError {
                 continue
             } catch {
                 return
             }
         }
+        // By now the cell can show another photo.
+        guard !Task.isCancelled else { return }
+        thumbnail = image
     }
 }
 

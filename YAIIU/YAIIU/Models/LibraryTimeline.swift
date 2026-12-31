@@ -12,48 +12,44 @@ struct LibraryTimeline {
 
     let localCount: Int
     let serverAssets: [RemoteAsset]
-    /// Display position of each server asset, ascending.
-    private let serverPositions: [Int]
+    /// Capture date by position among the photos of this device.
+    private let localDate: (Int) -> Date
 
     init(localCount: Int = 0) {
-        self.localCount = localCount
-        serverAssets = []
-        serverPositions = []
+        self.init(localCount: localCount, serverAssets: []) { _ in .distantPast }
     }
 
-    /// Both lists are sorted newest first.
-    init(localDates: [Date], serverAssets: [RemoteAsset]) {
-        var positions: [Int] = []
-        positions.reserveCapacity(serverAssets.count)
-        var newerLocalCount = 0
-        for asset in serverAssets {
-            while newerLocalCount < localDates.count, localDates[newerLocalCount] >= asset.creationDate {
-                newerLocalCount += 1
-            }
-            positions.append(newerLocalCount + positions.count)
-        }
-        localCount = localDates.count
+    /// Both lists are sorted newest first. The order is worked out per lookup from
+    /// a few dates, so a large library can be shown before its dates were read.
+    init(localCount: Int, serverAssets: [RemoteAsset], localDate: @escaping (Int) -> Date) {
+        self.localCount = localCount
         self.serverAssets = serverAssets
-        serverPositions = positions
+        self.localDate = localDate
     }
 
     var count: Int { localCount + serverAssets.count }
 
     subscript(position: Int) -> Item {
-        let newerServerCount = serverCount(before: position)
-        if newerServerCount < serverPositions.count, serverPositions[newerServerCount] == position {
-            return .server(serverAssets[newerServerCount])
+        let serverIndex = serverCount(before: position)
+        let localIndex = position - serverIndex
+        if serverIndex < serverAssets.count,
+           localIndex == localCount || localDate(localIndex) < serverAssets[serverIndex].creationDate {
+            return .server(serverAssets[serverIndex])
         }
-        return .local(position - newerServerCount)
+        return .local(localIndex)
     }
 
+    /// A photo of this device comes first when both were taken at the same time.
     func position(of item: Item) -> Int? {
         switch item {
         case .local(let index):
-            // The server assets before it are those with at most `index` local photos before them.
-            return index + firstServerIndex { serverPositions[$0] - $0 > index }
+            guard !serverAssets.isEmpty else { return index }
+            let date = localDate(index)
+            return index + Self.firstIndex(in: 0..<serverAssets.count) { serverAssets[$0].creationDate <= date }
         case .server(let asset):
-            return serverAssets.firstIndex { $0.id == asset.id }.map { serverPositions[$0] }
+            guard let index = serverAssets.firstIndex(where: { $0.id == asset.id }) else { return nil }
+            let date = serverAssets[index].creationDate
+            return index + Self.firstIndex(in: 0..<localCount) { localDate($0) < date }
         }
     }
 
@@ -64,16 +60,20 @@ struct LibraryTimeline {
     }
 
     private func serverCount(before position: Int) -> Int {
-        firstServerIndex { serverPositions[$0] >= position }
+        // A server asset is among the first `position` items when the local photo
+        // that would fill the last of them is older.
+        Self.firstIndex(in: max(0, position - localCount)..<min(position, serverAssets.count)) {
+            localDate(position - $0 - 1) >= serverAssets[$0].creationDate
+        }
     }
 
-    /// Binary search; `isAfter` is false for a prefix of the server assets and true for the rest.
-    private func firstServerIndex(where isAfter: (Int) -> Bool) -> Int {
-        var low = 0
-        var high = serverPositions.count
+    /// Binary search; `matches` is false for the start of the range and true for the rest.
+    private static func firstIndex(in range: Range<Int>, where matches: (Int) -> Bool) -> Int {
+        var low = range.lowerBound
+        var high = range.upperBound
         while low < high {
             let middle = (low + high) / 2
-            if isAfter(middle) { high = middle } else { low = middle + 1 }
+            if matches(middle) { high = middle } else { low = middle + 1 }
         }
         return low
     }

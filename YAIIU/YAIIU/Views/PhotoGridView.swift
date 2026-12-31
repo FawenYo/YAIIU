@@ -1778,9 +1778,9 @@ struct PhotoGridView: View {
                 // Positions match the identifier snapshot of this generation.
                 let dates = self.photoLibraryManager.orderedCreationDates
                 let timeline = LibraryTimeline(
-                    localDates: indices.map { dates[$0] },
+                    localCount: indices.count,
                     serverAssets: filter == .favorites ? self.photoLibraryManager.serverAssets.filter(\.isFavorite) : []
-                )
+                ) { dates[indices[$0]] }
                 if self.showingPhotoDetail, self.filteredIndices != indices ||
                     self.filteredTimeline.serverAssets != timeline.serverAssets {
                     // PhotoDetailView stores its PHAsset in @State; dismiss rather

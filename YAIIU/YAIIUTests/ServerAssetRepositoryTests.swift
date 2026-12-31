@@ -791,7 +791,8 @@ final class ServerAssetRepositoryTests: XCTestCase {
             timelineRecord(13, second: 13, visibility: nil),
         ]))
         XCTAssertEqual(repository.serverOnlyAssets(syncedSince: nil), [], "no account has been synced yet")
-        let login = Date()
+        // Whole seconds are read back from the database unchanged.
+        let login = Date(timeIntervalSince1970: 1_800_000_000)
         saveSyncedAccount(at: login)
 
         let assets = try XCTUnwrap(repository.serverOnlyAssets(syncedSince: login))
@@ -825,6 +826,42 @@ final class ServerAssetRepositoryTests: XCTestCase {
         XCTAssertTrue(zip(assets, assets.dropFirst()).allSatisfy { $0.creationDate >= $1.creationDate })
     }
 
+    func testServerOnlyAssetsAreKeptForTheNextLaunch() throws {
+        let login = Date(timeIntervalSince1970: 1_800_000_000)
+        saveSyncedAccount(at: login)
+        XCTAssertTrue(repository.saveServerAssets((1...7).map {
+            timelineRecord($0, second: $0 / 2, type: $0 == 5 ? "VIDEO" : "IMAGE")
+        }))
+        // A wrong camera clock; its fraction of a second does not survive a conversion to 1970-based time.
+        let oldest = RemoteAsset(
+            id: UUID(), creationDate: Date(timeIntervalSinceReferenceDate: -978_307_199.123_456_7), width: 1, height: 2,
+            durationMilliseconds: 0, isVideo: false, isFavorite: false, imageVersion: .min
+        )
+        let assets = try XCTUnwrap(repository.serverOnlyAssets(syncedSince: nil)) + [oldest]
+        XCTAssertEqual(assets.count, 8)
+        repository.saveServerOnlyAssets(assets)
+
+        let relaunched = ServerAssetRepository(connection: SQLiteConnection.testing(databasePath: databaseURL.path))
+        XCTAssertEqual(relaunched.savedServerOnlyAssets(syncedSince: login), assets)
+
+        // One photo changed on the server, and two are gone.
+        let first = assets[0]
+        let edited = RemoteAsset(
+            id: first.id, creationDate: first.creationDate, width: first.width, height: first.height,
+            durationMilliseconds: 0, isVideo: false, isFavorite: true, imageVersion: 99
+        )
+        let changed = [edited] + assets[2...6]
+        relaunched.saveServerOnlyAssets(changed)
+        XCTAssertEqual(relaunched.savedServerOnlyAssets(syncedSince: login), changed)
+
+        // Another login can be another account, until its first sync.
+        XCTAssertEqual(relaunched.savedServerOnlyAssets(syncedSince: login.addingTimeInterval(1)), [])
+        // The sync of another account starts by clearing the cache.
+        XCTAssertTrue(relaunched.clearServerAssetsCache())
+        saveSyncedAccount(at: login)
+        XCTAssertEqual(relaunched.savedServerOnlyAssets(syncedSince: login), [])
+    }
+
     func testUpgradeAsksForServerAssetsAgainToDescribeThem() {
         saveSyncedAccount()
         XCTAssertEqual(repository.getSyncMetadata()?.hasLivePhotoVideos, true)
@@ -835,6 +872,7 @@ final class ServerAssetRepositoryTests: XCTestCase {
             ALTER TABLE server_assets_cache DROP COLUMN height;
             ALTER TABLE server_assets_cache DROP COLUMN duration_ms;
             ALTER TABLE server_assets_cache DROP COLUMN image_version;
+            DROP TABLE server_only_assets;
             INSERT INTO server_assets_cache (immich_id, checksum, owner_id, updated_at, synced_at)
             VALUES ('\(serverId(1))', 'sum', 'owner-1', '2026-12-01T00:00:00Z', 0);
             PRAGMA user_version = 20;
@@ -845,7 +883,10 @@ final class ServerAssetRepositoryTests: XCTestCase {
         XCTAssertEqual(upgraded.getSyncMetadata()?.hasLivePhotoVideos, false)
 
         XCTAssertTrue(upgraded.saveServerAssets([timelineRecord(1, second: 1)], syncType: "delta"))
-        XCTAssertEqual(upgraded.serverOnlyAssets(syncedSince: nil)?.map(\.serverId), [serverId(1)])
+        let assets = upgraded.serverOnlyAssets(syncedSince: nil) ?? []
+        XCTAssertEqual(assets.map(\.serverId), [serverId(1)])
+        upgraded.saveServerOnlyAssets(assets)
+        XCTAssertEqual(upgraded.savedServerOnlyAssets(syncedSince: nil), assets)
     }
 
     func testMetadataRetryInvalidatesOnlyRequestedLocalHashes() async {
