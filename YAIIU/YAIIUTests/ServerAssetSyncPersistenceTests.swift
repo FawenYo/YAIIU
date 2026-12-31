@@ -47,7 +47,8 @@ final class ServerAssetSyncPersistenceTests: XCTestCase {
 
     func testChangedSourceChecksumInvalidatesOldAndNewValues() async {
         let operations = OperationRecorder()
-        let api = APIStub(operations: operations, sourceChecksum: "new-source", metadataOnly: true)
+        let api = APIStub(operations: operations, metadataOnly: true)
+        api.metadataResponses = [AssetMetadataChanges(sourceChecksumUpserts: ["asset-1": "new-source"])]
         let store = StoreStub(operations: operations)
         store.syncMetadata = SyncMetadata(
             lastSyncTime: Date(), lastSyncType: "delta", userId: "owner-1",
@@ -59,7 +60,8 @@ final class ServerAssetSyncPersistenceTests: XCTestCase {
             sourceChecksum: "old-source", ownerId: "owner-1"
         )
         let result = await sync(ServerAssetSyncService(apiService: api, dbManager: store))
-        guard case .success = result else { return XCTFail("Expected successful delta") }
+        guard case .success(let summary) = result else { return XCTFail("Expected successful delta") }
+        XCTAssertTrue(summary.hasChanges)
         XCTAssertEqual(store.invalidatedChecksums, [
             "old-source", "new-source", "server-checksum"
         ])

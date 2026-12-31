@@ -311,7 +311,7 @@ class ServerAssetSyncService {
         var metadataDeletes = 0
         let metadataSummary = try await apiService.streamAssetMetadata(serverURL: serverURL, apiKey: apiKey) { changes in
             try persistMetadataBatch(changes, syncType: syncType)
-            metadataUpserts += changes.iCloudIdUpserts.count
+            metadataUpserts += changes.iCloudIdUpserts.count + changes.sourceChecksumUpserts.count
             metadataDeletes += changes.iCloudIdDeletes.count
         }
         if let resetAck = metadataSummary.resetAck {
