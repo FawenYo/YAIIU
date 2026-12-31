@@ -756,6 +756,8 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
     /// everything is as it was the last time.
     @MainActor
     func refreshServerAssets(serverChanged: Bool = false) {
+        // A sync can finish after a logout, while the cache still holds that account.
+        guard UserDefaults.standard.bool(forKey: SettingsManager.isLoggedInKey) else { return }
         if serverChanged { comparedState = nil }
         let state = [HashManager.shared.countAffectingStatusGeneration, assetIndexGeneration]
         guard comparedState != state else { return }
