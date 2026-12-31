@@ -374,8 +374,9 @@ struct ServerThumbnailView: View {
                 ThumbnailCaption(duration: asset.isVideo ? asset.duration : nil, isFavorite: asset.isFavorite)
             }
             .overlay { ThumbnailBadge.serverOnly }
-            // Selecting is for uploading, which these photos do not need.
-            .opacity(isSelectionMode ? 0.35 : 1)
+            // Selecting is for uploading, which these photos do not need. Darkened,
+            // because selected photos are lightened.
+            .overlay { if isSelectionMode { Color.black.opacity(0.6) } }
             .contentShape(Rectangle())
             .task(id: asset) { await loadThumbnail() }
             .onDisappear { thumbnail = nil }

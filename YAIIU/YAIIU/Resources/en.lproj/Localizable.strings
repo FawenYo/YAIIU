@@ -49,6 +49,9 @@
 "settings.edit" = "Edit";
 "settings.save" = "Save";
 "settings.cancel" = "Cancel";
+"settings.addressProblem" = "This Address Doesn't Work";
+"settings.saveAnyway" = "Save Anyway";
+"settings.keepEditing" = "Keep Editing";
 "settings.internalNetworkSettings" = "Internal Network Settings";
 "settings.wifiSSID" = "WiFi Network Name";
 "settings.wifiSSID.placeholder" = "e.g.: HomeWiFi";
@@ -65,9 +68,9 @@
 "settings.usingInternalNetwork" = "Internal Network";
 "settings.usingExternalNetwork" = "External Network";
 "settings.statistics" = "Statistics";
-"settings.uploadedCount" = "Uploaded Photos";
+"settings.photosOnDevice" = "Photos and Videos on This Device";
+"settings.backedUp" = "Backed Up to Server";
 "settings.cachedHashCount" = "Cached Hash Count";
-"settings.confirmedOnCloud" = "Confirmed on Cloud";
 "settings.albumSync.section" = "Albums";
 "settings.albumSync.title" = "Sync Apple Photos Albums";
 "settings.albumSync.description" = "Creates matching Immich albums and adds photos after they are available on the server. Sync is additive and does not remove Immich albums or photos.";
@@ -152,6 +155,7 @@
 "uploadProgress.empty.success" = "Successfully uploaded %d items";
 "uploadProgress.uploading" = "Uploading...";
 "uploadProgress.paused" = "Paused";
+"uploadProgress.keepOpen" = "Keep YAIIU open while uploading. The upload pauses when you leave the app.";
 "uploadProgress.video" = "Video";
 
 // MARK: - Upload Item Status
@@ -316,6 +320,7 @@
 "login.hidePassword" = "Hide Password";
 "onboarding.step" = "Step %d of %d";
 "photoGrid.selectItems" = "Select Items";
+"photoGrid.goToDate" = "Go to Date";
 "photoGrid.selectedCount" = "%d Selected";
 "photoGrid.filter.button" = "Filter";
 "photoGrid.filter.clear" = "Clear Filter";
@@ -351,3 +356,6 @@
 "photoDetail.loading" = "Loading";
 "photoDetail.loadFailed" = "Couldn't Load";
 "photoDetail.playLivePhoto" = "Play Live Photo";
+"photoDetail.save" = "Save to This Device";
+"photoDetail.saved" = "Saved to This Device";
+"photoDetail.saveFailed" = "Couldn't Save";

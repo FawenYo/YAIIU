@@ -3,6 +3,6 @@
   YAIIU
 */
 
-"NSPhotoLibraryUsageDescription" = "需要访问照片库以选择要上传到 Immich 服务器的照片";
+"NSPhotoLibraryUsageDescription" = "需要访问照片库以选择要上传到 Immich 服务器的照片，并保存服务器上的照片";
 "NSPhotoLibraryAddUsageDescription" = "需要访问照片库以选择要上传到 Immich 服务器的照片";
 "CFBundleDisplayName" = "YAIIU";

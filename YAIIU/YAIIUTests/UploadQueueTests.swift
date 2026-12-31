@@ -71,6 +71,56 @@ final class UploadQueueTests: XCTestCase {
         }
     }
 
+    func testListShowsFailedAndRunningItemsBeforeWaitingAndFinishedOnes() async {
+        await MainActor.run {
+            let manager = UploadManager()
+            let statuses: [UploadStatus] = [
+                .completed, .pending, .processing, .failed, .uploading, .pending, .preparing, .completed
+            ]
+            manager.uploadQueue = statuses.enumerated().map { index, status in
+                let item = UploadItem(asset: Asset("asset-\(index)"), filename: "\(index)", hasRAW: false)
+                item.status = status
+                return item
+            }
+
+            XCTAssertEqual(manager.listedItems.map(\.filename), ["3", "2", "4", "6", "1", "5", "0", "7"])
+        }
+    }
+
+    func testProgressKeepsTheBytesOfItemsTheServerIsProcessing() async {
+        await MainActor.run {
+            let manager = UploadManager()
+            let item = UploadItem(asset: Asset("asset"), filename: "photo.jpg", hasRAW: false)
+            item.status = .uploading
+            item.progress = 1
+            manager.uploadQueue = [item, UploadItem(asset: Asset("next"), filename: "next.jpg", hasRAW: false)]
+            XCTAssertEqual(manager.overallProgress, 0.5)
+
+            item.status = .processing
+            XCTAssertEqual(manager.overallProgress, 0.5)
+        }
+    }
+
+    @MainActor
+    func testFinishedUploadShowsAtOnceAndCountsFollowWithTheNextSnapshot() async throws {
+        let manager = HashManager.shared
+        let identifier = "finished-upload"
+        DatabaseManager.shared.saveServerVerifiedHashes([(identifier, "finished-upload-hash", nil, nil, nil)])
+        defer { DatabaseManager.shared.deleteHashCacheRecord(localIdentifier: identifier) }
+        await manager.refreshStatusCacheAsync()
+        manager.syncStatusCache[identifier] = .notUploaded
+        let generation = manager.countAffectingStatusGeneration
+
+        manager.markUploaded(identifier)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(manager.syncStatusCache[identifier], .uploaded)
+        XCTAssertEqual(manager.countAffectingStatusGeneration, generation)
+
+        await manager.refreshStatusCacheAsync()
+        XCTAssertEqual(manager.countAffectingStatusGeneration, generation + 1,
+                       "The Not Uploaded filter must follow even when every badge is already right.")
+    }
+
     func testEmptyOrDuplicateBatchDoesNotPublish() async {
         await MainActor.run {
             let manager = UploadManager()

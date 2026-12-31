@@ -110,12 +110,62 @@ struct PhotoKitBaselineBanner: View {
     }
 }
 
+/// How much of this device is backed up. Observes the managers on its own because
+/// they publish several times a second while photos are checked.
+private struct BackupStatistics: View {
+    @ObservedObject private var photoLibraryManager = PhotoLibraryManager.shared
+    @ObservedObject private var hashManager = HashManager.shared
+    /// Nil until it can be told which photos are on the server.
+    @State private var missingCount: Int?
+
+    private var isChecking: Bool { hashManager.isProcessing || !hashManager.isSyncStatusCacheReady }
+
+    var body: some View {
+        Section(L10n.Settings.statistics) {
+            LabeledContent(L10n.Settings.photosOnDevice, value: photoLibraryManager.assetCount, format: .number)
+                .task(id: [
+                    hashManager.countAffectingStatusGeneration, photoLibraryManager.assetIndexGeneration, isChecking ? 1 : 0
+                ]) {
+                    await countMissing()
+                }
+            if let missingCount {
+                LabeledContent(
+                    L10n.Settings.backedUp, value: max(0, photoLibraryManager.assetCount - missingCount), format: .number
+                )
+            }
+            // Photos that were not checked yet are missing too, so the number is not final before.
+            if let missingCount, !isChecking {
+                LabeledContent(L10n.SyncStatus.notUploaded, value: missingCount, format: .number)
+            } else {
+                LabeledContent(L10n.SyncStatus.notUploaded, value: L10n.SyncStatus.checking)
+            }
+        }
+    }
+
+    private func countMissing() async {
+        let photos = photoLibraryManager.fetchResult
+        let statuses = hashManager.syncStatusCache
+        let count = await Task.detached(priority: .userInitiated) { () -> Int? in
+            guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .limited else {
+                return DatabaseManager.shared.countNotUploadedVisibleAssets()
+            }
+            // There is no inventory for Limited Photos, whose selection is small.
+            guard let photos else { return nil }
+            var count = 0
+            PhotoLibraryEnumeration.forEach(in: photos) { asset, _ in
+                if statuses[asset.localIdentifier] != .uploaded { count += 1 }
+            }
+            return count
+        }.value
+        guard !Task.isCancelled else { return }
+        missingCount = count
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject private var photoLibraryManager = PhotoLibraryManager.shared
     @EnvironmentObject var settingsManager: SettingsManager
-    @EnvironmentObject var uploadManager: UploadManager
     @State private var showingLogoutAlert = false
-    @State private var onServerCount = 0
     @State private var backgroundUploadEnabled = false
     @State private var backgroundUploadLoading = false
     @State private var backgroundUploadError: String?
@@ -148,10 +198,7 @@ struct SettingsView: View {
                     }
                 }
 
-                Section(L10n.Settings.statistics) {
-                    LabeledContent(L10n.Settings.confirmedOnCloud, value: onServerCount, format: .number)
-                    LabeledContent(L10n.Settings.uploadedCount, value: uploadManager.uploadedCount, format: .number)
-                }
+                BackupStatistics()
 
                 if #available(iOS 26.1, *) {
                     backgroundUploadSection
@@ -258,7 +305,6 @@ struct SettingsView: View {
             }
             .navigationTitle(L10n.Settings.title)
             .onAppear {
-                loadServerCount()
                 loadBackgroundUploadStatus()
                 reconcileAlbumSyncState()
             }
@@ -316,12 +362,6 @@ struct SettingsView: View {
             Text(L10n.BackgroundUpload.sectionAutoUpload)
         } footer: {
             Text(L10n.BackgroundUpload.description)
-        }
-    }
-
-    private func loadServerCount() {
-        DatabaseManager.shared.getHashCacheStatsAsync { _, _, onServer in
-            onServerCount = onServer
         }
     }
 
@@ -387,6 +427,10 @@ struct NetworkSettingsView: View {
     @State private var externalURL: String = ""
     @State private var internalURL: String = ""
     @State private var wifiSSID: String = ""
+    /// Set while the entered addresses are tried before saving.
+    @State private var addressCheck: Task<Void, Never>?
+    @State private var addressProblem = ""
+    @State private var isShowingAddressProblem = false
     @FocusState private var focusedField: Field?
     
     private enum Field {
@@ -546,9 +590,28 @@ struct NetworkSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button(L10n.Settings.save, action: saveSettings)
-                    .disabled(ServerAddress.normalized(externalURL).isEmpty)
+                if addressCheck != nil {
+                    ProgressView()
+                } else {
+                    Button(L10n.Settings.save, action: checkAndSave)
+                        .disabled(ServerAddress.normalized(externalURL).isEmpty)
+                }
             }
+        }
+        .alert(L10n.Settings.addressProblem, isPresented: $isShowingAddressProblem) {
+            Button(L10n.Settings.saveAnyway) {
+                saveSettings()
+                dismiss()
+            }
+            Button(L10n.Settings.keepEditing, role: .cancel) { }
+        } message: {
+            Text(addressProblem)
+        }
+        .onDisappear {
+            // Leaving during the check must not lose what the user saved.
+            guard let addressCheck else { return }
+            addressCheck.cancel()
+            saveSettings()
         }
         .onAppear {
             externalURL = settingsManager.serverURL
@@ -559,6 +622,40 @@ struct NetworkSettingsView: View {
         }
     }
     
+    /// Without this, a mistyped address only shows as photos that no longer sync.
+    private func checkAndSave() {
+        focusedField = nil
+        let external = ServerAddress.normalized(externalURL)
+        let internalAddress = ServerAddress.normalized(internalURL)
+        var addresses: [String] = []
+        if external != settingsManager.serverURL { addresses.append(external) }
+        // The internal address can only be tried from its own Wi-Fi.
+        if !internalAddress.isEmpty, internalAddress != settingsManager.internalServerURL,
+           networkReachability.currentSSID == wifiSSID.trimmingCharacters(in: .whitespacesAndNewlines) {
+            addresses.append(internalAddress)
+        }
+
+        addressCheck = Task {
+            for address in addresses {
+                do {
+                    _ = try await ImmichAPIService.shared.getCurrentUser(
+                        serverURL: address, apiKey: settingsManager.apiKey
+                    )
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    addressCheck = nil
+                    addressProblem = "\(address)\n\(UserFacingError.message(for: error, context: .upload))"
+                    isShowingAddressProblem = true
+                    return
+                }
+            }
+            guard !Task.isCancelled else { return }
+            addressCheck = nil
+            saveSettings()
+            dismiss()
+        }
+    }
+
     private func saveSettings() {
         let external = ServerAddress.normalized(externalURL)
         let internalAddress = ServerAddress.normalized(internalURL)
@@ -571,7 +668,6 @@ struct NetworkSettingsView: View {
         
         // Update internal network settings
         settingsManager.updateInternalNetworkSettings(url: internalAddress, ssid: ssid)
-        dismiss()
     }
     
     private func openLocationSettings() {

@@ -71,6 +71,7 @@ struct UploadProgressView: View {
             Section {
                 UploadSummary(
                     isUploading: uploadManager.isUploading,
+                    stopsInBackground: uploadManager.stopsInBackground,
                     hasPendingItems: hasPendingItems,
                     completed: uploadManager.completedCount,
                     failed: uploadManager.failedCount,
@@ -81,7 +82,7 @@ struct UploadProgressView: View {
             }
 
             Section {
-                ForEach(uploadManager.uploadQueue) { item in
+                ForEach(uploadManager.listedItems) { item in
                     UploadItemRow(item: item)
                 }
             }
@@ -92,6 +93,7 @@ struct UploadProgressView: View {
 
 private struct UploadSummary: View {
     let isUploading: Bool
+    let stopsInBackground: Bool
     let hasPendingItems: Bool
     let completed: Int
     let failed: Int
@@ -115,6 +117,11 @@ private struct UploadSummary: View {
                     }
                     ProgressView(value: min(1, progress))
                         .tint(isUploading ? Color.accentColor : Color.secondary)
+                    if isUploading && stopsInBackground {
+                        Text(L10n.UploadProgress.keepOpen)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 .animation(.default, value: progress)
                 .accessibilityElement(children: .combine)

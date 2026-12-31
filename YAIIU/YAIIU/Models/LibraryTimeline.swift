@@ -68,7 +68,7 @@ struct LibraryTimeline {
     }
 
     /// Binary search; `matches` is false for the start of the range and true for the rest.
-    private static func firstIndex(in range: Range<Int>, where matches: (Int) -> Bool) -> Int {
+    static func firstIndex(in range: Range<Int>, where matches: (Int) -> Bool) -> Int {
         var low = range.lowerBound
         var high = range.upperBound
         while low < high {

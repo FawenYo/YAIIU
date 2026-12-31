@@ -37,6 +37,7 @@ struct RemoteAssetDetails: Decodable {
     }
 
     let originalFileName: String
+    let livePhotoVideoId: String?
     let exifInfo: Exif?
 }
 

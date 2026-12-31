@@ -48,6 +48,9 @@
 "settings.edit" = "Editar";
 "settings.save" = "Guardar";
 "settings.cancel" = "Cancelar";
+"settings.addressProblem" = "Esta dirección no funciona";
+"settings.saveAnyway" = "Guardar de todos modos";
+"settings.keepEditing" = "Seguir editando";
 "settings.internalNetworkSettings" = "Ajustes de red interna";
 "settings.wifiSSID" = "Nombre de red WiFi";
 "settings.wifiSSID.placeholder" = "Ej.: MiWiFi";
@@ -64,9 +67,9 @@
 "settings.usingInternalNetwork" = "Red interna";
 "settings.usingExternalNetwork" = "Red externa";
 "settings.statistics" = "Estadísticas";
-"settings.uploadedCount" = "Fotos subidas";
+"settings.photosOnDevice" = "Fotos y vídeos en este dispositivo";
+"settings.backedUp" = "Con copia en el servidor";
 "settings.cachedHashCount" = "Hashes en caché";
-"settings.confirmedOnCloud" = "Confirmado en la nube";
 "settings.albumSync.section" = "Álbumes";
 "settings.albumSync.title" = "Sincronizar álbumes de Apple Photos";
 "settings.albumSync.description" = "Crea álbumes equivalentes en Immich y añade las fotos disponibles en el servidor. La sincronización solo añade; no elimina álbumes ni fotos de Immich.";
@@ -151,6 +154,7 @@
 "uploadProgress.empty.success" = "Se subieron %d elementos correctamente";
 "uploadProgress.uploading" = "Subiendo...";
 "uploadProgress.paused" = "Pausado";
+"uploadProgress.keepOpen" = "Mantén YAIIU abierta durante la subida. Se pausa al salir de la app.";
 "uploadProgress.video" = "Vídeo";
 
 // MARK: - Upload Item Status
@@ -315,6 +319,7 @@
 "login.hidePassword" = "Ocultar contraseña";
 "onboarding.step" = "Paso %d de %d";
 "photoGrid.selectItems" = "Seleccionar";
+"photoGrid.goToDate" = "Ir a la fecha";
 "photoGrid.selectedCount" = "%d seleccionados";
 "photoGrid.filter.button" = "Filtrar";
 "photoGrid.filter.clear" = "Quitar filtro";
@@ -350,3 +355,6 @@
 "photoDetail.loading" = "Cargando";
 "photoDetail.loadFailed" = "No se pudo cargar";
 "photoDetail.playLivePhoto" = "Reproducir Live Photo";
+"photoDetail.save" = "Guardar en este dispositivo";
+"photoDetail.saved" = "Guardada en este dispositivo";
+"photoDetail.saveFailed" = "No se ha podido guardar";

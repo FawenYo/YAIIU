@@ -53,6 +53,7 @@ final class RemoteImageLoader: NSObject, URLSessionTaskDelegate {
     /// Loads of the current login. The session itself is never invalidated at
     /// logout: starting a request on an invalidated session crashes the app.
     private var loads: Set<Task<CGImage, Error>> = []
+    private var downloads: Set<Task<URL, Error>> = []
 
     override private init() {
         super.init()
@@ -120,6 +121,31 @@ final class RemoteImageLoader: NSObject, URLSessionTaskDelegate {
         return UIImage(cgImage: decoded)
     }
 
+    /// Downloads a file as it was uploaded. The caller deletes it.
+    func downloadOriginal(
+        of serverId: String, fileExtension: String, connection: RemoteConnection
+    ) async throws -> URL {
+        guard let url = URL(string: "\(connection.serverURL)/api/assets/\(serverId)/original") else {
+            throw ImmichAPIError.invalidURL
+        }
+        var request = URLRequest(url: url)
+        request.setValue("Bearer \(connection.accessToken)", forHTTPHeaderField: "Authorization")
+        let download = Task.detached(priority: .userInitiated) { [session, request] in
+            let (downloaded, response) = try await session.download(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard status == 200 else {
+                try? FileManager.default.removeItem(at: downloaded)
+                throw ImmichAPIError.serverError(statusCode: status, message: "")
+            }
+            let file = URL.temporaryDirectory.appending(path: UUID().uuidString).appendingPathExtension(fileExtension)
+            try FileManager.default.moveItem(at: downloaded, to: file)
+            return file
+        }
+        downloads.insert(download)
+        defer { downloads.remove(download) }
+        return try await download.value
+    }
+
     /// Streams with a cookie because AVFoundation has no public option for an
     /// Authorization header. The server accepts the login in either form.
     func videoAsset(for asset: RemoteAsset, connection: RemoteConnection) -> AVURLAsset? {
@@ -139,6 +165,7 @@ final class RemoteImageLoader: NSObject, URLSessionTaskDelegate {
         let ended = loads
         loads.removeAll()
         ended.forEach { $0.cancel() }
+        downloads.forEach { $0.cancel() }
         thumbnails.removeAllObjects()
         removeFiles()
         Task {

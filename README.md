@@ -62,9 +62,12 @@ At the moment, this is **not yet supported** by the official Immich iOS app.
   - Utilizes Apple's new `PHBackgroundResourceUploadExtension` API
   - Enables true background photo uploads
   - **Requires deploying [immich-proxy](immich-proxy/README.md)** - a proxy server that converts Apple background upload data to Immich-compatible multipart format
+- ⏳ **Uploads continue after leaving the app**
+  - On iOS 26 and later, an upload you start keeps running and shows its progress outside the app
 - 🌐 **Browse photos on the Immich server**
   - Photos and videos that are only on your server appear in the photo grid by date, marked with a cloud icon
   - Swipe up on a photo to see its details
+  - Save a photo or video to your device from the viewer
   - Requires Immich 3.0 or later
 
 ## Screenshots

@@ -3,6 +3,6 @@
   YAIIU
 */
 
-"NSPhotoLibraryUsageDescription" = "L'accès à la bibliothèque de photos est requis pour sélectionner des photos à téléverser sur le serveur Immich";
+"NSPhotoLibraryUsageDescription" = "L'accès à la bibliothèque de photos est requis pour sélectionner des photos à téléverser sur le serveur Immich et pour enregistrer celles du serveur";
 "NSPhotoLibraryAddUsageDescription" = "L'accès à la bibliothèque de photos est requis pour sélectionner des photos à téléverser sur le serveur Immich";
 "CFBundleDisplayName" = "YAIIU";

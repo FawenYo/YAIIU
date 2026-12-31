@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import XCTest
 @testable import YAIIU
@@ -161,25 +162,26 @@ final class HashPipelinePolicyTests: XCTestCase {
         )
     }
 
-    func testProcessingStripRevealsOnlyAfterSustainedProcessing() {
-        XCTAssertEqual(
-            PhotoGridProcessingStripPolicy.transition(isProcessing: true, isRevealed: false),
-            .init(revealed: true, after: PhotoGridProcessingStripPolicy.revealDelay)
-        )
-        XCTAssertNil(PhotoGridProcessingStripPolicy.transition(isProcessing: true, isRevealed: true))
-    }
+    @MainActor
+    func testProcessingStripShowsLongRunsAndNeverStaysAfterShortOnes() async throws {
+        let isProcessing = CurrentValueSubject<Bool, Never>(false)
+        var isRevealed = false
+        let subscription = PhotoGridProcessingStripPolicy.smoothed(isProcessing).sink { isRevealed = $0 }
 
-    func testProcessingStripHidesAfterGraceOnlyWhenRevealed() {
-        XCTAssertEqual(
-            PhotoGridProcessingStripPolicy.transition(isProcessing: false, isRevealed: true),
-            .init(revealed: false, after: PhotoGridProcessingStripPolicy.hideDelay)
-        )
-        XCTAssertNil(PhotoGridProcessingStripPolicy.transition(isProcessing: false, isRevealed: false))
-    }
+        isProcessing.send(true)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertFalse(isRevealed, "A run without work ends sooner and must not flash.")
+        try await Task.sleep(for: .milliseconds(800))
+        XCTAssertTrue(isRevealed)
 
-    func testProcessingStripDelaysOutlastZeroWorkReconciliation() {
-        XCTAssertGreaterThanOrEqual(PhotoGridProcessingStripPolicy.revealDelay, .milliseconds(500))
-        XCTAssertGreaterThan(PhotoGridProcessingStripPolicy.hideDelay, .zero)
+        // Runs that end and start again at once, as after a pull-to-refresh.
+        for value in [false, true] { isProcessing.send(value) }
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertTrue(isRevealed, "The gap between two runs is bridged.")
+        for value in [false, true, false] { isProcessing.send(value) }
+        try await Task.sleep(for: .milliseconds(1_200))
+        XCTAssertFalse(isRevealed)
+        withExtendedLifetime(subscription) {}
     }
 
     func testProcessingStripStaysOutOfBaselineProgress() {

@@ -197,6 +197,9 @@ enum L10n {
         static var edit: String { "settings.edit".localized }
         static var save: String { "settings.save".localized }
         static var cancel: String { "settings.cancel".localized }
+        static var addressProblem: String { "settings.addressProblem".localized }
+        static var saveAnyway: String { "settings.saveAnyway".localized }
+        static var keepEditing: String { "settings.keepEditing".localized }
         static var wifiSSID: String { "settings.wifiSSID".localized }
         static var wifiSSIDPlaceholder: String { "settings.wifiSSID.placeholder".localized }
         static var wifiSSIDHint: String { "settings.wifiSSID.hint".localized }
@@ -212,9 +215,9 @@ enum L10n {
         static var usingInternalNetwork: String { "settings.usingInternalNetwork".localized }
         static var usingExternalNetwork: String { "settings.usingExternalNetwork".localized }
         static var statistics: String { "settings.statistics".localized }
-        static var uploadedCount: String { "settings.uploadedCount".localized }
+        static var photosOnDevice: String { "settings.photosOnDevice".localized }
+        static var backedUp: String { "settings.backedUp".localized }
         static var cachedHashCount: String { "settings.cachedHashCount".localized }
-        static var confirmedOnCloud: String { "settings.confirmedOnCloud".localized }
         static var albumSyncSection: String { "settings.albumSync.section".localized }
         static var albumSyncTitle: String { "settings.albumSync.title".localized }
         static var albumSyncDescription: String { "settings.albumSync.description".localized }
@@ -310,6 +313,7 @@ enum L10n {
         static var sectionToday: String { "photoGrid.section.today".localized }
         static var sectionYesterday: String { "photoGrid.section.yesterday".localized }
         static var selectItems: String { "photoGrid.selectItems".localized }
+        static var goToDate: String { "photoGrid.goToDate".localized }
         static func selectedCount(_ count: Int) -> String {
             return "photoGrid.selectedCount".localized(with: count)
         }
@@ -345,6 +349,7 @@ enum L10n {
         }
         static var uploading: String { "uploadProgress.uploading".localized }
         static var paused: String { "uploadProgress.paused".localized }
+        static var keepOpen: String { "uploadProgress.keepOpen".localized }
         static var video: String { "uploadProgress.video".localized }
         static func count(_ current: Int, _ total: Int) -> String {
             return "uploadProgress.count".localized(with: current, total)
@@ -514,6 +519,9 @@ enum L10n {
         static var loading: String { "photoDetail.loading".localized }
         static var loadFailed: String { "photoDetail.loadFailed".localized }
         static var playLivePhoto: String { "photoDetail.playLivePhoto".localized }
+        static var save: String { "photoDetail.save".localized }
+        static var saved: String { "photoDetail.saved".localized }
+        static var saveFailed: String { "photoDetail.saveFailed".localized }
     }
     
     // MARK: - Friendly Errors
