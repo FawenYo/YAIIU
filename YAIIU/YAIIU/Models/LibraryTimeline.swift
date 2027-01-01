@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Photos
 
 /// Display order of the photo grid, newest first: the photos on this device, with
@@ -14,6 +15,10 @@ struct LibraryTimeline {
     let serverAssets: [RemoteAsset]
     /// Capture date by position among the photos of this device.
     private let localDate: (Int) -> Date
+    private var localPhoto: ((Int) -> PHAsset)?
+    /// Start of the next lookup, which is usually close by. Reading a date elsewhere
+    /// can load a hundred photos from the photo library.
+    private let lastLookup = OSAllocatedUnfairLock(initialState: (position: 0, serverCount: 0))
 
     init(localCount: Int = 0) {
         self.init(localCount: localCount, serverAssets: []) { _ in .distantPast }
@@ -39,6 +44,20 @@ struct LibraryTimeline {
         return .local(localIndex)
     }
 
+    /// Capture date of the photo at `position`.
+    func date(at position: Int) -> Date {
+        switch self[position] {
+        case .local(let index): localDate(index)
+        case .server(let asset): asset.creationDate
+        }
+    }
+
+    /// Nil for photos that are only on the server.
+    func photo(at position: Int) -> PHAsset? {
+        guard case .local(let index) = self[position] else { return nil }
+        return localPhoto?(index)
+    }
+
     /// A photo of this device comes first when both were taken at the same time.
     func position(of item: Item) -> Int? {
         switch item {
@@ -60,11 +79,18 @@ struct LibraryTimeline {
     }
 
     private func serverCount(before position: Int) -> Int {
+        let last = lastLookup.withLock { $0 }
+        // Each photo in between can be a server asset or not.
+        let near = last.serverCount - max(0, last.position - position)
+            ..< last.serverCount + max(0, position - last.position)
+        let possible = max(0, position - localCount)..<min(position, serverAssets.count)
         // A server asset is among the first `position` items when the local photo
         // that would fill the last of them is older.
-        Self.firstIndex(in: max(0, position - localCount)..<min(position, serverAssets.count)) {
+        let count = Self.firstIndex(in: near.clamped(to: possible)) {
             localDate(position - $0 - 1) >= serverAssets[$0].creationDate
         }
+        lastLookup.withLock { $0 = (position, count) }
+        return count
     }
 
     /// Position of the newest photo in the closest month with photos that is older,
@@ -96,9 +122,11 @@ struct LibraryTimeline {
 extension LibraryTimeline {
     /// `indices` are the positions of the displayed photos in `photos`; nil displays all of them.
     init(photos: PHFetchResult<PHAsset>, indices: [Int]? = nil, serverAssets: [RemoteAsset]) {
+        let photo = { photos.object(at: indices?[$0] ?? $0) }
         self.init(localCount: indices?.count ?? photos.count, serverAssets: serverAssets) {
-            photos.object(at: indices?[$0] ?? $0).creationDate ?? .distantPast
+            photo($0).creationDate ?? .distantPast
         }
+        localPhoto = photo
     }
 }
 

@@ -75,6 +75,24 @@ final class LibraryTimelineTests: XCTestCase {
         XCTAssertLessThan(oldestRead, 30)
     }
 
+    /// Every date read elsewhere can load a hundred photos from the photo library.
+    func testLookupsNextToEachOtherReadOnlyDatesNearby() {
+        let assets = (0..<20_000).map { serverAsset(at: -5 * TimeInterval($0)) }
+        var read: [Int] = []
+        let timeline = LibraryTimeline(localCount: 100_000, serverAssets: assets) { index in
+            read.append(index)
+            return Date(timeIntervalSince1970: -TimeInterval(index))
+        }
+        _ = timeline[60_000]
+        read = []
+        for position in 60_000..<60_030 {
+            _ = timeline[position]
+            _ = timeline.localRange(in: position - 12..<position + 13)
+        }
+        XCTAssertEqual(timeline.date(at: 60_000).timeIntervalSince1970, -50_000)
+        XCTAssertLessThan(read.max()! - read.min()!, 100)
+    }
+
     func testStepsToTheNewestPhotoOfTheNextMonthWithPhotos() {
         let dates = [(2026, 8, 20), (2026, 8, 2), (2026, 5, 31), (2026, 5, 1), (2025, 12, 25)].map { year, month, day in
             DateComponents(calendar: .current, year: year, month: month, day: day).date!

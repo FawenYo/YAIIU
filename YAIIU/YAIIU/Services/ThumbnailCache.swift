@@ -173,6 +173,27 @@ final class ThumbnailCache {
         }
     }
 
+    private static let previewOptions: PHImageRequestOptions = {
+        let options = PHImageRequestOptions()
+        options.isSynchronous = true
+        options.deliveryMode = .fastFormat
+        options.resizeMode = .fast
+        options.isNetworkAccessAllowed = false
+        return options
+    }()
+
+    /// A small picture from this device, for photos the grid only flies past. Waits
+    /// for PhotoKit, which the main thread must not do.
+    static func preview(of asset: PHAsset) -> UIImage? {
+        autoreleasepool {
+            var preview: UIImage?
+            PHImageManager.default().requestImage(
+                for: asset, targetSize: CGSize(width: 96, height: 96), contentMode: .aspectFill, options: previewOptions
+            ) { image, _ in preview = image }
+            return preview
+        }
+    }
+
     func cancelFastThumbnail(_ requestID: PHImageRequestID) {
         cachingImageManager.cancelImageRequest(requestID)
     }
