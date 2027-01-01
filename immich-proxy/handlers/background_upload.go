@@ -164,7 +164,8 @@ func BackgroundUploadHandler(immichServerURL string) http.HandlerFunc {
 		// Files can be larger than the available memory, so they are never
 		// held in it as a whole.
 		body := &clientBody{Reader: r.Body}
-		file, size := io.Reader(body), r.ContentLength
+		buffered := bufio.NewReaderSize(body, sniffLength)
+		file, size := io.Reader(buffered), r.ContentLength
 
 		// Storing or sending the file also fails when the phone disconnects.
 		fail := func(message string, status int, err error) {
@@ -175,14 +176,19 @@ func BackgroundUploadHandler(immichServerURL string) http.HandlerFunc {
 			http.Error(w, message, status)
 		}
 
+		// iOS can send an empty file. Immich accepts it, and the phone would count
+		// the photo as uploaded.
+		if _, err := buffered.Peek(1); err != nil {
+			fail("The file is empty", http.StatusBadRequest, err)
+			return
+		}
+
 		// Immich tells photos from videos by the file extension and rejects a name
 		// without one. Older app versions send names that iOS cut off at the first
 		// non-ASCII character, extension included. The file content decides over the
 		// headers, so a video never reaches Immich as an image.
 		if !fileExtension.MatchString(metadata.Filename) || metadata.ContentType == "application/octet-stream" {
-			sniffed := bufio.NewReaderSize(file, sniffLength)
-			file = sniffed
-			start, _ := sniffed.Peek(sniffLength) // A shorter file returns all it has.
+			start, _ := buffered.Peek(sniffLength) // A shorter file returns all it has.
 			if detected := detectVideo(start); detected != "" {
 				metadata.ContentType = detected
 			}

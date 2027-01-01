@@ -153,6 +153,35 @@ func TestInterruptedUploadIsIncompleteAtImmich(t *testing.T) {
 	}
 }
 
+// Immich accepts an empty file, and the phone would count the photo as uploaded.
+func TestBackgroundUploadRejectsEmptyFile(t *testing.T) {
+	for name, upload := range map[string]struct {
+		filename string
+		body     io.Reader
+	}{
+		"image":            {"photo.jpg", strings.NewReader("")},
+		"video":            {"clip.mov", strings.NewReader("")},
+		"unknown length":   {"clip.mov", io.MultiReader()},
+		"without filename": {"", strings.NewReader("")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			immich := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				t.Error("Immich received an upload")
+			}))
+			defer immich.Close()
+			req := httptest.NewRequest(http.MethodPost, "/api/assets/background", upload.body)
+			req.Header.Set("X-Filename", upload.filename)
+			response := httptest.NewRecorder()
+
+			BackgroundUploadHandler(immich.URL).ServeHTTP(response, req)
+
+			if response.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want %d", response.Code, http.StatusBadRequest)
+			}
+		})
+	}
+}
+
 // Immich can stall at any point of its response. The upload must still end.
 func TestBackgroundUploadGivesUpOnStalledImmich(t *testing.T) {
 	defer func(original time.Duration) { immichResponseTimeout = original }(immichResponseTimeout)
