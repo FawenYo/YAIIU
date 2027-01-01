@@ -179,7 +179,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Show Xcode version
         run: xcodebuild -version
@@ -532,14 +532,14 @@ jobs:
           done
 
       - name: Upload IPA as artifact (backup)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: YAIIU-AppStore-${{ github.sha }}
           path: ${{ runner.temp }}/export/YAIIU.ipa
           retention-days: 30
 
       - name: Upload dSYMs for crash symbolication
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: YAIIU-dSYMs-${{ steps.build_number.outputs.BUILD_NUMBER }}
           path: ${{ runner.temp }}/YAIIU.xcarchive/dSYMs
