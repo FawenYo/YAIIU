@@ -1906,6 +1906,7 @@ struct PhotoGridView: View {
         isSelectingAll = false
         selectedAssets.removeAll()
         dragState.reset()
+        scrubberState.monthTarget = nil
         photoFilterTask?.cancel()
         photoFilterVersion += 1
         isFilterLoading = false
