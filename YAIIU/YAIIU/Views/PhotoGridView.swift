@@ -127,7 +127,7 @@ private struct ReplayProgressText: View {
 private final class GridTitleState: ObservableObject {
     @Published var visibleDate = ""
     @Published var isScrolledPastTop = false
-    /// Display position last gone to by date.
+    /// Display position last gone to by month.
     var jumpTarget: Int?
 }
 
@@ -135,29 +135,8 @@ private struct GridTitle: View {
     @ObservedObject var state: GridTitleState
     /// Replaces the date while selecting.
     let selectionTitle: String?
-    /// Nil when there is no date to go to.
-    let onChooseDate: (() -> Void)?
 
     var body: some View {
-        if selectionTitle == nil, let onChooseDate {
-            Button(action: onChooseDate) {
-                HStack(spacing: 4) {
-                    title
-                    Image(systemName: "chevron.down")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.secondary)
-                }
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityHint(L10n.PhotoGrid.goToDate)
-        } else {
-            title
-        }
-    }
-
-    private var title: some View {
         Text(selectionTitle ?? (state.isScrolledPastTop && !state.visibleDate.isEmpty
             ? state.visibleDate : L10n.PhotoGrid.title))
             .font(.headline)
@@ -166,57 +145,106 @@ private struct GridTitle: View {
     }
 }
 
-// MARK: - Go to Date
+// MARK: - Scrubber
 
-/// Wheels for a year and month, which SwiftUI's DatePicker cannot show.
-private struct MonthWheels: UIViewRepresentable {
-    @Binding var date: Date
-    let range: ClosedRange<Date>
+/// Where the grid is scrolled to. Kept apart from the title, because it changes
+/// with every frame.
+private final class GridScrubberState: ObservableObject {
+    /// 0 at the newest photo, 1 at the oldest.
+    @Published var position: CGFloat = 0
+    @Published var month = ""
+    @Published private(set) var isVisible = false
+    private var hiding: DispatchWorkItem?
 
-    func makeUIView(context: Context) -> UIDatePicker {
-        let picker = UIDatePicker()
-        picker.preferredDatePickerStyle = .wheels
-        if #available(iOS 17.4, *) {
-            picker.datePickerMode = .yearAndMonth
-        } else {
-            picker.datePickerMode = .date
-        }
-        picker.locale = LanguageManager.shared.locale
-        picker.minimumDate = range.lowerBound
-        picker.maximumDate = range.upperBound
-        picker.date = date
-        picker.addAction(UIAction { [weak picker] _ in
-            if let picker { date = picker.date }
-        }, for: .valueChanged)
-        return picker
+    func show() {
+        hiding?.cancel()
+        isVisible = true
     }
 
-    func updateUIView(_ picker: UIDatePicker, context: Context) {}
+    func hideSoon() {
+        hiding?.cancel()
+        let hiding = DispatchWorkItem { [weak self] in self?.isVisible = false }
+        self.hiding = hiding
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: hiding)
+    }
 }
 
-/// Scrolls the grid behind it while the wheels turn.
-private struct GoToDatePicker: View {
-    @State var date: Date
-    let range: ClosedRange<Date>
-    let onChange: (Date) -> Void
+/// Handle at the right edge that moves through the whole library and shows the
+/// month. It appears while the grid scrolls.
+private struct GridScrubber: View {
+    @ObservedObject var state: GridScrubberState
+    let onScrub: (CGFloat) -> Void
+    let onAdjust: (AccessibilityAdjustmentDirection) -> Void
 
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityVoiceOverEnabled) private var isVoiceOverEnabled
+    /// Reset by SwiftUI even when the system cancels the gesture.
+    @GestureState private var isDragging = false
+    /// Position of the grid when the drag began.
+    @State private var dragStart: CGFloat?
+
+    private let handleSize = CGSize(width: 44, height: 56)
 
     var body: some View {
-        NavigationStack {
-            MonthWheels(date: $date, range: range)
-                .onChange(of: date) { _, date in onChange(date) }
-                .navigationTitle(L10n.PhotoGrid.goToDate)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button(L10n.Import.done) { dismiss() }
-                    }
+        GeometryReader { geometry in
+            let travel = max(1, geometry.size.height - handleSize.height)
+            ZStack {
+                if state.isVisible || isVoiceOverEnabled {
+                    handle
+                        .gesture(
+                            DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                                .updating($isDragging) { _, isDragging, _ in isDragging = true }
+                                .onChanged { drag in
+                                    let start = dragStart ?? state.position
+                                    dragStart = start
+                                    onScrub(min(max(start + drag.translation.height / travel, 0), 1))
+                                }
+                        )
+                        .offset(y: state.position * travel)
+                        .transition(.opacity)
                 }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .animation(.easeOut(duration: 0.2), value: state.isVisible)
         }
-        .frame(minWidth: 320, minHeight: 300)
-        .presentationDetents([.height(320)])
-        .presentationBackgroundInteraction(.enabled)
+        .onChange(of: isDragging) { _, isDragging in
+            if isDragging {
+                state.show()
+            } else {
+                dragStart = nil
+                state.hideSoon()
+            }
+        }
+        .sensoryFeedback(.selection, trigger: state.month) { _, _ in isDragging }
+    }
+
+    private var handle: some View {
+        Image(systemName: "chevron.up.chevron.down")
+            .font(.system(size: 15, weight: .semibold))
+            .frame(width: handleSize.width, height: handleSize.height)
+            .floatingCapsule()
+            .overlay(alignment: .trailing) { monthLabel }
+            .padding(.trailing, 4)
+            .contentShape(Rectangle())
+            .accessibilityElement()
+            .accessibilityLabel(L10n.PhotoGrid.goToDate)
+            .accessibilityValue(state.month)
+            .accessibilityAdjustableAction(onAdjust)
+    }
+
+    private var monthLabel: some View {
+        ZStack {
+            if isDragging {
+                Text(state.month)
+                    .font(.headline)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 44)
+                    .floatingCapsule()
+                    .transition(.opacity)
+            }
+        }
+        .fixedSize()
+        .padding(.trailing, handleSize.width + 12)
+        .animation(.easeOut(duration: 0.15), value: isDragging)
     }
 }
 
@@ -407,6 +435,24 @@ private final class SquareGridLayout: UICollectionViewFlowLayout {
     }
 }
 
+extension UIScrollView {
+    var scrollableHeight: CGFloat {
+        contentSize.height + adjustedContentInset.top + adjustedContentInset.bottom - bounds.height
+    }
+
+    /// 0 at the top, 1 at the bottom. Setting it also stops a running deceleration.
+    var scrollPosition: CGFloat {
+        get {
+            guard scrollableHeight > 0 else { return 0 }
+            return min(max((contentOffset.y + adjustedContentInset.top) / scrollableHeight, 0), 1)
+        }
+        set {
+            guard scrollableHeight > 0 else { return }
+            setContentOffset(CGPoint(x: 0, y: newValue * scrollableHeight - adjustedContentInset.top), animated: false)
+        }
+    }
+}
+
 private extension UICollectionView {
     /// Taken from the layout: iPad keeps the cell with keyboard focus among the
     /// visible ones even after it was scrolled away.
@@ -435,6 +481,10 @@ final class GridCellLocator {
         collectionView.layoutIfNeeded()
     }
 
+    func scroll(to position: CGFloat) {
+        collectionView?.scrollPosition = position
+    }
+
     /// Scrolls the row of a photo to the top of the grid.
     func scrollToTop(item: Int) {
         guard let collectionView, item >= 0, item < collectionView.numberOfItems(inSection: 0) else { return }
@@ -457,6 +507,7 @@ private struct PhotoGridCollectionView<Cell: View>: UIViewRepresentable {
     /// Changes when the grid must return to the top (filter change, manual refresh).
     let resetToken: UUID
     let locator: GridCellLocator
+    let scrubber: GridScrubberState
     let isSelectionMode: Bool
     let spacing: CGFloat
     let horizontalPadding: CGFloat
@@ -475,6 +526,8 @@ private struct PhotoGridCollectionView<Cell: View>: UIViewRepresentable {
         let collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
         collectionView.backgroundColor = .clear
         collectionView.alwaysBounceVertical = true
+        // The scrubber shows the position.
+        collectionView.showsVerticalScrollIndicator = false
         collectionView.register(PhotoGridCell.self, forCellWithReuseIdentifier: Coordinator.reuseIdentifier)
         collectionView.dataSource = context.coordinator
         collectionView.delegate = context.coordinator
@@ -493,6 +546,8 @@ private struct PhotoGridCollectionView<Cell: View>: UIViewRepresentable {
         let coordinator = context.coordinator
         let previous = coordinator.parent
         coordinator.parent = self
+        coordinator.isUpdating = true
+        defer { coordinator.isUpdating = false }
         coordinator.inputsVersion &+= 1
         coordinator.applyDragHandlers()
 
@@ -519,6 +574,8 @@ private struct PhotoGridCollectionView<Cell: View>: UIViewRepresentable {
         var parent: PhotoGridCollectionView
         let dragSelection = DragSelectionGesture()
         private var isScrolledPastTop = false
+        /// A SwiftUI update can move the grid, but must not publish changes.
+        var isUpdating = false
         /// Bumped on every SwiftUI update; cells record the version they were built from.
         var inputsVersion = 0
 
@@ -595,7 +652,22 @@ private struct PhotoGridCollectionView<Cell: View>: UIViewRepresentable {
             DispatchQueue.main.async { [weak self] in self?.parent.onCellHidden() }
         }
 
+        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+            guard scrollView.scrollableHeight > 0 else { return }
+            parent.scrubber.position = scrollView.scrollPosition
+            parent.scrubber.show()
+        }
+
+        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate: Bool) {
+            if !willDecelerate { parent.scrubber.hideSoon() }
+        }
+
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+            parent.scrubber.hideSoon()
+        }
+
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            if !isUpdating { parent.scrubber.position = scrollView.scrollPosition }
             let isPast = scrollView.contentOffset.y + scrollView.adjustedContentInset.top > 0
             guard isPast != isScrolledPastTop else { return }
             isScrolledPastTop = isPast
@@ -628,6 +700,10 @@ private enum DateFormatting {
         if !calendar.isDate(date, equalTo: Date(), toGranularity: .year) { style = style.year() }
         return date.formatted(style.locale(LanguageManager.shared.locale))
     }
+
+    static func formatMonth(_ date: Date) -> String {
+        date.formatted(.dateTime.year().month(.wide).locale(LanguageManager.shared.locale))
+    }
 }
 
 // MARK: - PhotoGridView
@@ -654,7 +730,6 @@ struct PhotoGridView: View {
     @State private var syncProblem: String?
     /// iOS cuts the connections of a suspended app, which says nothing about the server.
     @State private var wasSuspendedWhileSyncing = false
-    @State private var isChoosingDate = false
     @State private var currentFilter: PhotoFilterOption = .all
     @State private var selectedAlbum: PhotoAlbumOption?
     @State private var albumChoices: [PhotoAlbumOption] = []
@@ -808,12 +883,7 @@ struct PhotoGridView: View {
                 .toolbar(.visible, for: .navigationBar)
                 .toolbar {
                     ToolbarItem(placement: .principal) {
-                        GridTitle(
-                            state: titleState, selectionTitle: selectionTitle,
-                            onChooseDate: displayCount > 0 ? { isChoosingDate = true } : nil
-                        )
-                        // A sheet on iPhone.
-                        .popover(isPresented: $isChoosingDate) { goToDatePicker }
+                        GridTitle(state: titleState, selectionTitle: selectionTitle)
                     }
                     ToolbarItem(placement: .navigationBarLeading) {
                         if isSelectionMode {
@@ -940,10 +1010,6 @@ struct PhotoGridView: View {
             photoFilterTask?.cancel()
             libraryRefreshTask?.cancel()
             stopPrefetching()
-        }
-        .onChange(of: isTabBarHidden) { _, isHidden in
-            // The viewer and the selection bar would open underneath the sheet.
-            if isHidden { isChoosingDate = false }
         }
         .onChange(of: showingPhotoDetail) { _, isShowing in
             // Photos uploaded in the viewer leave the grid once it is closed.
@@ -1390,6 +1456,14 @@ struct PhotoGridView: View {
                     .ignoresSafeArea(.container, edges: .bottom)
                     .overlay { emptyStateView }
                     .overlay(alignment: .bottom) { backupPrompt }
+                    .overlay {
+                        if displayCount > 0 {
+                            GridScrubber(
+                                state: scrubberState, onScrub: { cellLocator.scroll(to: $0) }, onAdjust: scrollByMonth
+                            )
+                            .padding(.vertical, 8)
+                        }
+                    }
                     .sensoryFeedback(.selection, trigger: selectedAssets.count)
                     .sensoryFeedback(.impact, trigger: isSelectionMode) { _, isSelecting in isSelecting }
             }
@@ -1412,6 +1486,7 @@ struct PhotoGridView: View {
     // MARK: - Grid View with Dynamic Title
     
     @State private var titleState = GridTitleState()
+    @State private var scrubberState = GridScrubberState()
     
     private var selectionTitle: String? {
         guard isSelectionMode else { return nil }
@@ -1424,6 +1499,7 @@ struct PhotoGridView: View {
             timeline: timeline,
             resetToken: gridResetToken,
             locator: cellLocator,
+            scrubber: scrubberState,
             isSelectionMode: isSelectionMode,
             spacing: Self.gridSpacing,
             horizontalPadding: Self.gridHorizontalPadding,
@@ -1438,18 +1514,27 @@ struct PhotoGridView: View {
     }
     
     private func refreshCurrentVisibleDate() {
-        guard var displayIndex = cellLocator.firstVisibleItem else { return }
-        // The row of the photo gone to can start with photos of a later month.
-        let columnCount = PhotoGridMetrics.columnCount(forWidth: gridContainerWidth)
-        if let target = titleState.jumpTarget, (displayIndex..<displayIndex + columnCount).contains(target) {
-            displayIndex = target
-        }
-        guard displayIndex < displayCount, let date = captureDate(at: displayIndex) else { return }
+        guard let displayIndex = datedItem, let date = captureDate(at: displayIndex) else { return }
         
         let newText = DateFormatting.formatSectionDate(date)
         if newText != titleState.visibleDate {
             titleState.visibleDate = newText
         }
+        let month = DateFormatting.formatMonth(date)
+        if month != scrubberState.month {
+            scrubberState.month = month
+        }
+    }
+
+    /// The photo whose date the title and the scrubber show.
+    private var datedItem: Int? {
+        guard var displayIndex = cellLocator.firstVisibleItem else { return nil }
+        // The row of the photo gone to can start with photos of a later month.
+        let columnCount = PhotoGridMetrics.columnCount(forWidth: gridContainerWidth)
+        if let target = titleState.jumpTarget, (displayIndex..<displayIndex + columnCount).contains(target) {
+            displayIndex = target
+        }
+        return displayIndex < displayCount ? displayIndex : nil
     }
     
     private func captureDate(at displayIndex: Int) -> Date? {
@@ -1457,23 +1542,15 @@ struct PhotoGridView: View {
         return localAsset(at: displayIndex)?.creationDate
     }
 
-    @ViewBuilder
-    private var goToDatePicker: some View {
-        // The grid is sorted newest first.
-        if displayCount > 0, let newest = captureDate(at: 0), let oldest = captureDate(at: displayCount - 1) {
-            let current = cellLocator.firstVisibleItem.flatMap { $0 < displayCount ? captureDate(at: $0) : nil }
-            GoToDatePicker(date: current ?? newest, range: min(oldest, newest)...newest, onChange: scrollToMonth)
-        }
-    }
-
-    /// Goes to the newest photo of the month, or the next older one if there is none.
-    private func scrollToMonth(of date: Date) {
-        guard let monthEnd = Calendar.current.dateInterval(of: .month, for: date)?.end else { return }
-        let position = LibraryTimeline.firstIndex(in: 0..<displayCount) {
-            (captureDate(at: $0) ?? .distantPast) < monthEnd
-        }
-        titleState.jumpTarget = min(position, displayCount - 1)
-        cellLocator.scrollToTop(item: min(position, displayCount - 1))
+    /// VoiceOver cannot drag the scrubber and steps from month to month instead.
+    private func scrollByMonth(_ direction: AccessibilityAdjustmentDirection) {
+        guard let displayIndex = datedItem,
+              let target = LibraryTimeline.newestOfMonth(
+                  older: direction == .decrement, than: displayIndex, count: displayCount,
+                  date: { captureDate(at: $0) ?? .distantPast }
+              ) else { return }
+        titleState.jumpTarget = target
+        cellLocator.scrollToTop(item: target)
         refreshCurrentVisibleDate()
     }
 

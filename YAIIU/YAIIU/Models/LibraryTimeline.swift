@@ -67,8 +67,22 @@ struct LibraryTimeline {
         }
     }
 
+    /// Position of the newest photo in the closest month with photos that is older,
+    /// or else newer, than the month of `position`. `date` is sorted newest first.
+    static func newestOfMonth(older: Bool, than position: Int, count: Int, date: (Int) -> Date) -> Int? {
+        let calendar = Calendar.current
+        guard let month = calendar.dateInterval(of: .month, for: date(position)) else { return nil }
+        if older {
+            let next = firstIndex(in: position..<count) { date($0) < month.start }
+            return next < count ? next : nil
+        }
+        let newest = firstIndex(in: 0..<position) { date($0) < month.end }
+        guard newest > 0, let newer = calendar.dateInterval(of: .month, for: date(newest - 1)) else { return nil }
+        return firstIndex(in: 0..<newest) { date($0) < newer.end }
+    }
+
     /// Binary search; `matches` is false for the start of the range and true for the rest.
-    static func firstIndex(in range: Range<Int>, where matches: (Int) -> Bool) -> Int {
+    private static func firstIndex(in range: Range<Int>, where matches: (Int) -> Bool) -> Int {
         var low = range.lowerBound
         var high = range.upperBound
         while low < high {

@@ -75,6 +75,37 @@ final class LibraryTimelineTests: XCTestCase {
         XCTAssertLessThan(oldestRead, 30)
     }
 
+    func testStepsToTheNewestPhotoOfTheNextMonthWithPhotos() {
+        let dates = [(2026, 8, 20), (2026, 8, 2), (2026, 5, 31), (2026, 5, 1), (2025, 12, 25)].map { year, month, day in
+            DateComponents(calendar: .current, year: year, month: month, day: day).date!
+        }
+        func steps(older: Bool) -> [Int?] {
+            dates.indices.map { position in
+                LibraryTimeline.newestOfMonth(older: older, than: position, count: dates.count) { dates[$0] }
+            }
+        }
+        XCTAssertEqual(steps(older: true), [2, 2, 4, 4, nil])
+        XCTAssertEqual(steps(older: false), [nil, nil, 0, 0, 2])
+    }
+
+    @MainActor
+    func testScrubberReachesBothEndsBetweenTheBars() {
+        let grid = UIScrollView(frame: CGRect(x: 0, y: 0, width: 100, height: 500))
+        grid.contentInset = UIEdgeInsets(top: 40, left: 0, bottom: 60, right: 0)
+        grid.contentSize = CGSize(width: 100, height: 2_000)
+        grid.scrollPosition = 1
+        XCTAssertEqual(grid.contentOffset.y, 1_560)
+        XCTAssertEqual(grid.scrollPosition, 1)
+        grid.scrollPosition = 0
+        XCTAssertEqual(grid.contentOffset.y, -40)
+
+        grid.contentOffset.y = -120
+        XCTAssertEqual(grid.scrollPosition, 0, "pulled down to refresh")
+        grid.contentSize.height = 300
+        grid.scrollPosition = 1
+        XCTAssertEqual(grid.contentOffset.y, -40, "nothing to scroll")
+    }
+
     func testStableDigestIsTheSameInEveryLaunch() {
         // Published FNV-1a test vectors.
         XCTAssertEqual(StableDigest.of(""), 0xcbf2_9ce4_8422_2325)
