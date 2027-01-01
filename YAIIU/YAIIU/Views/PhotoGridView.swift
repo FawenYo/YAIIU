@@ -127,8 +127,8 @@ private struct ReplayProgressText: View {
 private final class GridTitleState: ObservableObject {
     @Published var visibleDate = ""
     @Published var isScrolledPastTop = false
-    /// Display position last gone to by month.
-    var jumpTarget: Int?
+    /// Photo gone to by month. It counts until the grid moves or shows other photos.
+    var jump: (item: Int, position: CGFloat, displayCount: Int)?
 }
 
 private struct GridTitle: View {
@@ -547,7 +547,10 @@ private struct PhotoGridCollectionView<Cell: View>: UIViewRepresentable {
         let previous = coordinator.parent
         coordinator.parent = self
         coordinator.isUpdating = true
-        defer { coordinator.isUpdating = false }
+        defer {
+            coordinator.isUpdating = false
+            DispatchQueue.main.async { coordinator.updateScrubberPosition(of: collectionView) }
+        }
         coordinator.inputsVersion &+= 1
         coordinator.applyDragHandlers()
 
@@ -653,9 +656,7 @@ private struct PhotoGridCollectionView<Cell: View>: UIViewRepresentable {
         }
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
-            guard scrollView.scrollableHeight > 0 else { return }
-            parent.scrubber.position = scrollView.scrollPosition
-            parent.scrubber.show()
+            if scrollView.scrollableHeight > 0 { parent.scrubber.show() }
         }
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate: Bool) {
@@ -666,8 +667,13 @@ private struct PhotoGridCollectionView<Cell: View>: UIViewRepresentable {
             parent.scrubber.hideSoon()
         }
 
+        func updateScrubberPosition(of scrollView: UIScrollView) {
+            let position = scrollView.scrollPosition
+            if position != parent.scrubber.position { parent.scrubber.position = position }
+        }
+
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
-            if !isUpdating { parent.scrubber.position = scrollView.scrollPosition }
+            if !isUpdating { updateScrubberPosition(of: scrollView) }
             let isPast = scrollView.contentOffset.y + scrollView.adjustedContentInset.top > 0
             guard isPast != isScrolledPastTop else { return }
             isScrolledPastTop = isPast
@@ -1528,13 +1534,13 @@ struct PhotoGridView: View {
 
     /// The photo whose date the title and the scrubber show.
     private var datedItem: Int? {
-        guard var displayIndex = cellLocator.firstVisibleItem else { return nil }
-        // The row of the photo gone to can start with photos of a later month.
-        let columnCount = PhotoGridMetrics.columnCount(forWidth: gridContainerWidth)
-        if let target = titleState.jumpTarget, (displayIndex..<displayIndex + columnCount).contains(target) {
-            displayIndex = target
+        // The row of the month gone to can start with photos of a later month, and
+        // the last months cannot be scrolled to the top.
+        if let jump = titleState.jump, jump.position == scrubberState.position, jump.displayCount == displayCount {
+            return jump.item
         }
-        return displayIndex < displayCount ? displayIndex : nil
+        guard let first = cellLocator.firstVisibleItem, first < displayCount else { return nil }
+        return first
     }
     
     private func captureDate(at displayIndex: Int) -> Date? {
@@ -1549,8 +1555,8 @@ struct PhotoGridView: View {
                   older: direction == .decrement, than: displayIndex, count: displayCount,
                   date: { captureDate(at: $0) ?? .distantPast }
               ) else { return }
-        titleState.jumpTarget = target
         cellLocator.scrollToTop(item: target)
+        titleState.jump = (target, scrubberState.position, displayCount)
         refreshCurrentVisibleDate()
     }
 
