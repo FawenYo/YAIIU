@@ -127,8 +127,6 @@ private struct ReplayProgressText: View {
 private final class GridTitleState: ObservableObject {
     @Published var visibleDate = ""
     @Published var isScrolledPastTop = false
-    /// Photo gone to by month. It counts until the grid moves or shows other photos.
-    var jump: (item: Int, position: CGFloat, displayCount: Int)?
 }
 
 private struct GridTitle: View {
@@ -151,7 +149,11 @@ private struct GridTitle: View {
 /// with every frame.
 private final class GridScrubberState: ObservableObject {
     /// 0 at the newest photo, 1 at the oldest.
-    @Published var position: CGFloat = 0
+    @Published var position: CGFloat = 0 {
+        didSet { if position != oldValue { monthTarget = nil } }
+    }
+    /// Photo gone to by month. It counts until the grid moves or shows other photos.
+    var monthTarget: (item: Int, displayCount: Int)?
     @Published var month = ""
     @Published private(set) var isVisible = false
     private var hiding: DispatchWorkItem?
@@ -1536,9 +1538,7 @@ struct PhotoGridView: View {
     private var datedItem: Int? {
         // The row of the month gone to can start with photos of a later month, and
         // the last months cannot be scrolled to the top.
-        if let jump = titleState.jump, jump.position == scrubberState.position, jump.displayCount == displayCount {
-            return jump.item
-        }
+        if let target = scrubberState.monthTarget, target.displayCount == displayCount { return target.item }
         guard let first = cellLocator.firstVisibleItem, first < displayCount else { return nil }
         return first
     }
@@ -1556,7 +1556,7 @@ struct PhotoGridView: View {
                   date: { captureDate(at: $0) ?? .distantPast }
               ) else { return }
         cellLocator.scrollToTop(item: target)
-        titleState.jump = (target, scrubberState.position, displayCount)
+        scrubberState.monthTarget = (target, displayCount)
         refreshCurrentVisibleDate()
     }
 
