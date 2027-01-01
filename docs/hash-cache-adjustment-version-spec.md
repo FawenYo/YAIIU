@@ -74,8 +74,9 @@ Immich checksum therefore always belongs to the `adjustment_time` on the same ro
 ## Server metadata (reuse after reinstall)
 
 Uploads and metadata updates write the official app's `mobile-app` tuple: `iCloudId`, `createdAt`,
-`adjustmentTime` (whole seconds, omitted when unedited), `latitude`, `longitude`, plus YAIIU's
-`sourceChecksum`. Background uploads send `X-Adjustment-Time` and immich-proxy writes it. An
+`adjustmentTime` (whole seconds, omitted when unedited), `latitude`, `longitude`. Metadata updates
+also keep YAIIU's `sourceChecksum`, the original checksum of photos that earlier versions changed
+during upload. Background uploads send `X-Adjustment-Time` and immich-proxy writes it. An
 edited asset's background upload also sends its original resource; that resource omits
 `X-Adjustment-Time`, because its bytes are the unedited version's primary bytes, not the edit's.
 

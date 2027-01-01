@@ -1,4 +1,3 @@
-import CoreLocation
 import Foundation
 import Photos
 import UIKit
@@ -66,17 +65,12 @@ class UploadItem: Identifiable, ObservableObject {
     }
 }
 
-enum TimezoneGeocodingError: Error {
-    case timeout
-    case failed
-}
 private struct UploadPreparation: @unchecked Sendable {
     let resources: [PHAssetResource]
     let isLivePhoto: Bool
     let isFavorite: Bool
     let createdAt: Date
     let modifiedAt: Date
-    let timezone: TimeZone?
     let iCloudId: String?
     let latitude: Double?
     let longitude: Double?
@@ -572,21 +566,12 @@ class UploadManager: ObservableObject {
                 let isVideo = { Self.getResourceType(for: $0) == "video" }
                 resources = resources.filter(isVideo) + resources.filter { !isVideo($0) }
             }
-            // Timezone only affects EXIF rewrites of JPEG/PNG; skip geocoding otherwise.
-            let needsTimezone = resources.contains {
-                ImageTimezoneMetadata.canRewrite(
-                    filename: PhotoLibraryManager.shared.getFilename(for: $0),
-                    mimeType: PhotoLibraryManager.shared.getMimeType(for: $0)
-                )
-            }
-            let timezone = needsTimezone ? await Self.getTimezone(for: asset) : nil
             return UploadPreparation(
                 resources: resources,
                 isLivePhoto: isLivePhoto,
                 isFavorite: asset.isFavorite,
                 createdAt: asset.creationDate ?? Date(),
                 modifiedAt: asset.modificationDate ?? Date(),
-                timezone: timezone,
                 iCloudId: Self.getCloudIdentifier(for: asset),
                 latitude: asset.location?.coordinate.latitude,
                 longitude: asset.location?.coordinate.longitude,
@@ -658,7 +643,6 @@ class UploadManager: ObservableObject {
                             isFavorite: metadata.isFavorite,
                             serverURL: serverURL,
                             apiKey: apiKey,
-                            timezone: metadata.timezone,
                             iCloudId: metadata.iCloudId,
                             latitude: metadata.latitude,
                             longitude: metadata.longitude,
@@ -805,31 +789,6 @@ class UploadManager: ObservableObject {
             return cloudId.hasSuffix(":") ? nil : cloudId
         case .failure:
             return nil
-        }
-    }
-
-    nonisolated private static func getTimezone(for asset: PHAsset) async -> TimeZone {
-        guard let location = asset.location else { return TimeZone.current }
-        do {
-            return try await withThrowingTaskGroup(of: TimeZone.self) { group in
-                group.addTask {
-                    let geocoder = CLGeocoder()
-                    let placemarks = try await geocoder.reverseGeocodeLocation(location)
-                    guard let timezone = placemarks.first?.timeZone else {
-                        throw TimezoneGeocodingError.failed
-                    }
-                    return timezone
-                }
-                group.addTask {
-                    try await Task.sleep(nanoseconds: 3_000_000_000)
-                    throw TimezoneGeocodingError.timeout
-                }
-                guard let result = try await group.next() else { return TimeZone.current }
-                group.cancelAll()
-                return result
-            }
-        } catch {
-            return TimeZone.current
         }
     }
 }

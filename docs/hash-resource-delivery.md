@@ -82,9 +82,8 @@ selectable resources, and delivery errors.
 
 ## Limits
 
-- Uploads (`ImmichAPIService`) still use `ResourceFileAccess.tempFile(for:)`
-  and `FileHasher`, because URLSession streamed uploads need a re-readable body
-  for retries.
+- Uploads (`ImmichAPIService`) still use `ResourceFileAccess.tempFile(for:)`,
+  because URLSession streamed uploads need a re-readable body for retries.
 - Hashing runs on PhotoKit's delivery callback queue. SHA-1 via CommonCrypto is
   fast enough that this does not delay delivery measurably.
 - Assets stored only in iCloud are hashed at network speed; PhotoKit must
@@ -96,9 +95,8 @@ selectable resources, and delivery errors.
   a physical device: delete the app so every asset is re-hashed, skip the
   Immich database import, then watch Xcode's Debug Navigator memory gauge and
   the `Hash run progress` lines.
-- Digests must stay byte-identical to `FileHasher` over the same bytes, since
-  hash-cache entries are shared with uploads and imported Immich databases.
-  `HashPipelinePolicyTests.testStreamingHashMatchesFileHasherForSameBytes`
-  guards this.
+- Digests must stay equal to the SHA-1 of the whole file, since hash-cache
+  entries are compared with Immich checksums and imported Immich databases.
+  `HashPipelinePolicyTests.testStreamingHashMatchesSHA1OfWholeFile` guards this.
 - If `requestData` retention reappears on a future iOS release, the symptom is
   per-asset memory growth during hashing that does not return after the run.

@@ -385,37 +385,3 @@ enum ResourceMetadataReader {
         }
     }
 }
-
-/// Reads `fileURL` with a fixed-size buffer and returns its SHA1 hex digest.
-/// Memory is bounded by `chunkSize` regardless of file size.
-enum FileHasher {
-    static let chunkSize = 512 * 1024
-
-    /// Throws `CancellationError` between chunks so a stopped run releases
-    /// large-file hashing promptly.
-    static func sha1Hex(
-        ofFileAt fileURL: URL,
-        shouldCancel: () -> Bool = { Task.isCancelled }
-    ) throws -> (hash: String, size: Int) {
-        let sha1 = StreamingSHA1()
-        let handle = try FileHandle(forReadingFrom: fileURL)
-        defer { try? handle.close() }
-
-        while true {
-            if shouldCancel() {
-                throw CancellationError()
-            }
-
-            let chunk = try autoreleasepool(invoking: {
-                try handle.read(upToCount: chunkSize)
-            })
-            guard let chunk, !chunk.isEmpty else { break }
-            sha1.update(data: chunk)
-        }
-
-        if shouldCancel() {
-            throw CancellationError()
-        }
-        return (sha1.finalize(), sha1.totalSize)
-    }
-}

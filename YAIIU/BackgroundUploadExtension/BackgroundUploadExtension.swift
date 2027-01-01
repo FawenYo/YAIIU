@@ -1,6 +1,5 @@
 import CoreLocation
 import ExtensionFoundation
-import MapKit
 import Network
 import Photos
 import UniformTypeIdentifiers
@@ -602,20 +601,11 @@ final class BackgroundUploadExtensionCore {
             logDebug("Capped new jobs to \(batch.count) of \(resources.count) pending to respect job limit")
         }
 
-        // Resolve timezones only for the capped batch; geocoding the whole pending
-        // list per run would repeat library-wide work on every batch.
-        let timezones = captureTimezones(for: batch)
-        guard !isCancelled else { return .deferred }
-
         // Prepare PhotoKit metadata and requests outside the change transaction;
         // do not perform nested PhotoKit reads or SQLite writes in its block.
         let preparedJobs: [PreparedUploadJob] = batch.compactMap { resource in
             guard !isCancelled,
-                  let destination = buildDestination(
-                    for: resource,
-                    timezone: timezones[resource.assetLocalIdentifier] ?? TimeZone.current,
-                    purpose: .newJob
-                  ) else { return nil }
+                  let destination = buildDestination(for: resource, purpose: .newJob) else { return nil }
             return PreparedUploadJob(
                 resource: resource,
                 destination: destination,
@@ -1303,7 +1293,6 @@ final class BackgroundUploadExtensionCore {
 
     private func buildDestination(
         for resource: PHAssetResource,
-        timezone: TimeZone,
         purpose: BackgroundUploadPolicy.RequestPurpose = .retry
     ) -> URLRequest? {
         guard let url = settings.backgroundUploadURL, !settings.apiKey.isEmpty else {
@@ -1320,10 +1309,10 @@ final class BackgroundUploadExtensionCore {
         let modified = asset.modificationDate ?? Date()
         let isFavorite = asset.isFavorite
 
-        let timezone = timezone
+        // immich-proxy uses this timezone for photos without a capture time.
         let fmt = ISO8601DateFormatter()
         fmt.formatOptions = [.withInternetDateTime, .withTimeZone]
-        fmt.timeZone = timezone
+        fmt.timeZone = .current
 
         var req = URLRequest(url: url)
         req.allowsCellularAccess = BackgroundUploadPolicy.allowsCellularAccess(
@@ -1362,10 +1351,6 @@ final class BackgroundUploadExtensionCore {
         req.setValue(
             mimeType(for: resource),
             forHTTPHeaderField: "X-Content-Type"
-        )
-        req.setValue(
-            ImageTimezoneOffsetFormatter.string(for: timezone.secondsFromGMT(for: created)),
-            forHTTPHeaderField: "X-Timezone-Offset"
         )
         
         let iCloudId = getCloudIdentifier(for: asset)
@@ -1651,44 +1636,6 @@ final class BackgroundUploadExtensionCore {
         return "\(nsError.domain) \(nsError.code): \(nsError.localizedDescription)"
     }
 
-
-    private func captureTimezones(for resources: [PHAssetResource]) -> [String: TimeZone] {
-        let fallback = TimeZone.current
-        let identifiers = Array(Set(resources.map(\.assetLocalIdentifier)))
-        let assets = PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: .includingAllBurstAssets())
-        let group = DispatchGroup()
-        let lock = NSLock()
-        var resolved = Dictionary(uniqueKeysWithValues: identifiers.map { ($0, fallback) })
-        var requests = [MKReverseGeocodingRequest]()
-
-        assets.enumerateObjects { asset, _, _ in
-            guard let location = asset.location,
-                  let request = MKReverseGeocodingRequest(location: location) else {
-                return
-            }
-            requests.append(request)
-            group.enter()
-            request.getMapItems { mapItems, _ in
-                if let timezone = mapItems?.first?.timeZone {
-                    lock.lock()
-                    resolved[asset.localIdentifier] = timezone
-                    lock.unlock()
-                }
-                group.leave()
-            }
-        }
-
-        if group.wait(timeout: .now() + 3) == .timedOut {
-            for request in requests {
-                request.cancel()
-            }
-        }
-        lock.lock()
-        let snapshot = resolved
-        lock.unlock()
-        return snapshot
-    }
-
     private func fetchAsset(for resource: PHAssetResource) -> PHAsset? {
         fetchAsset(identifier: resource.assetLocalIdentifier)
     }
@@ -1822,13 +1769,5 @@ final class LegacyBackgroundUploadExtension: PHBackgroundResourceUploadExtension
 
     func notifyTermination() {
         core.notifyTermination()
-    }
-}
-
-private enum ImageTimezoneOffsetFormatter {
-    static func string(for secondsFromGMT: Int) -> String {
-        let sign = secondsFromGMT < 0 ? "-" : "+"
-        let absoluteSeconds = abs(secondsFromGMT)
-        return String(format: "%@%02d:%02d", sign, absoluteSeconds / 3600, (absoluteSeconds % 3600) / 60)
     }
 }

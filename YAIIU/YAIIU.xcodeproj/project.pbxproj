@@ -28,7 +28,7 @@
 		2A0000190000000000000001 /* UploadProgressView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A00001A0000000000000001 /* UploadProgressView.swift */; };
 		2A00002E0000000000000001 /* HashService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A00002F0000000000000001 /* HashService.swift */; };
 		2A0000A10000000000000001 /* ResourceFileAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A0000A20000000000000001 /* ResourceFileAccess.swift */; };
-		TZ0000010000000000000001 /* ImageTimezoneMetadata.swift in Sources */ = {isa = PBXBuildFile; fileRef = TZ0000020000000000000001 /* ImageTimezoneMetadata.swift */; };
+		TZ0000010000000000000001 /* CaptureTimeSidecar.swift in Sources */ = {isa = PBXBuildFile; fileRef = TZ0000020000000000000001 /* CaptureTimeSidecar.swift */; };
 		2A0000300000000000000001 /* HashManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A0000310000000000000001 /* HashManager.swift */; };
 		2A0000320000000000000001 /* ImmichSQLiteImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A0000330000000000000001 /* ImmichSQLiteImporter.swift */; };
 		2A0000340000000000000001 /* ImportDatabaseView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A0000350000000000000001 /* ImportDatabaseView.swift */; };
@@ -62,7 +62,7 @@
 		PT0000010000000000000001 /* PhotoLibraryEnumerationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = PT0000020000000000000001 /* PhotoLibraryEnumerationTests.swift */; };
 		PU0000010000000000000001 /* PhotoGridFetchStorageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = PU0000020000000000000001 /* PhotoGridFetchStorageTests.swift */; };
 		PV0000010000000000000001 /* PhotoLibraryIndexGenerationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = PV0000020000000000000001 /* PhotoLibraryIndexGenerationTests.swift */; };
-		TZ0000030000000000000001 /* ImageTimezoneMetadataTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = TZ0000040000000000000001 /* ImageTimezoneMetadataTests.swift */; };
+		TZ0000030000000000000001 /* CaptureTimeSidecarTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = TZ0000040000000000000001 /* CaptureTimeSidecarTests.swift */; };
         BU0000030000000000000001 /* BackgroundUploadPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = BU0000020000000000000001 /* BackgroundUploadPolicy.swift */; };
 		BC7F352B2EFED90000747537 /* SharedLogTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC7F352C2EFED90000747537 /* SharedLogTypes.swift */; };
 		BC7F352D2EFED90000747537 /* SharedLogTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC7F352C2EFED90000747537 /* SharedLogTypes.swift */; };
@@ -168,7 +168,7 @@
 		2A00001C0000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		2A00002F0000000000000001 /* HashService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HashService.swift; sourceTree = "<group>"; };
 		2A0000A20000000000000001 /* ResourceFileAccess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ResourceFileAccess.swift; sourceTree = "<group>"; };
-		TZ0000020000000000000001 /* ImageTimezoneMetadata.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageTimezoneMetadata.swift; sourceTree = "<group>"; };
+		TZ0000020000000000000001 /* CaptureTimeSidecar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureTimeSidecar.swift; sourceTree = "<group>"; };
 		2A0000310000000000000001 /* HashManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HashManager.swift; sourceTree = "<group>"; };
 		2A0000330000000000000001 /* ImmichSQLiteImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImmichSQLiteImporter.swift; sourceTree = "<group>"; };
 		2A0000350000000000000001 /* ImportDatabaseView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportDatabaseView.swift; sourceTree = "<group>"; };
@@ -201,7 +201,7 @@
 		PT0000020000000000000001 /* PhotoLibraryEnumerationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoLibraryEnumerationTests.swift; sourceTree = "<group>"; };
 		PU0000020000000000000001 /* PhotoGridFetchStorageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoGridFetchStorageTests.swift; sourceTree = "<group>"; };
 		PV0000020000000000000001 /* PhotoLibraryIndexGenerationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoLibraryIndexGenerationTests.swift; sourceTree = "<group>"; };
-		TZ0000040000000000000001 /* ImageTimezoneMetadataTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageTimezoneMetadataTests.swift; sourceTree = "<group>"; };
+		TZ0000040000000000000001 /* CaptureTimeSidecarTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureTimeSidecarTests.swift; sourceTree = "<group>"; };
 		BC7F352C2EFED90000747537 /* SharedLogTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedLogTypes.swift; sourceTree = "<group>"; };
 		RF0000020000000000000001 /* PHAssetResource+ResolvedFilename.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PHAssetResource+ResolvedFilename.swift"; sourceTree = "<group>"; };
 		DB0000020000000000000001 /* SQLiteConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SQLiteConnection.swift; sourceTree = "<group>"; };
@@ -394,7 +394,7 @@
 				2A0000160000000000000001 /* UploadManager.swift */,
 				2A00002F0000000000000001 /* HashService.swift */,
 				2A0000A20000000000000001 /* ResourceFileAccess.swift */,
-				TZ0000020000000000000001 /* ImageTimezoneMetadata.swift */,
+				TZ0000020000000000000001 /* CaptureTimeSidecar.swift */,
 				2A0000310000000000000001 /* HashManager.swift */,
 				2A0000430000000000000001 /* LogService.swift */,
 				2A0000450000000000000001 /* ThumbnailCache.swift */,
@@ -527,7 +527,7 @@
 				LW0000020000000000000001 /* LogFileWriterTests.swift */,
 				PU0000020000000000000001 /* PhotoGridFetchStorageTests.swift */,
 				PV0000020000000000000001 /* PhotoLibraryIndexGenerationTests.swift */,
-				TZ0000040000000000000001 /* ImageTimezoneMetadataTests.swift */,
+				TZ0000040000000000000001 /* CaptureTimeSidecarTests.swift */,
 			);
 			path = YAIIUTests;
 			sourceTree = "<group>";
@@ -699,7 +699,7 @@
 				2A00002E0000000000000001 /* HashService.swift in Sources */,
 				2A0000300000000000000001 /* HashManager.swift in Sources */,
 				2A0000A10000000000000001 /* ResourceFileAccess.swift in Sources */,
-				TZ0000010000000000000001 /* ImageTimezoneMetadata.swift in Sources */,
+				TZ0000010000000000000001 /* CaptureTimeSidecar.swift in Sources */,
 				BC7F35272EFED8F200747537 /* BackgroundUploadDatabase.swift in Sources */,
 				BC7F35282EFED8F200747537 /* SharedSettings.swift in Sources */,
                 BU0000010000000000000001 /* BackgroundUploadPolicy.swift in Sources */,
@@ -781,7 +781,7 @@
 				LW0000010000000000000001 /* LogFileWriterTests.swift in Sources */,
 				PU0000010000000000000001 /* PhotoGridFetchStorageTests.swift in Sources */,
 				PV0000010000000000000001 /* PhotoLibraryIndexGenerationTests.swift in Sources */,
-				TZ0000030000000000000001 /* ImageTimezoneMetadataTests.swift in Sources */,
+				TZ0000030000000000000001 /* CaptureTimeSidecarTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
