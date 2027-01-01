@@ -75,6 +75,78 @@ final class LibraryTimelineTests: XCTestCase {
         XCTAssertLessThan(oldestRead, 30)
     }
 
+    /// Every date read elsewhere can load a hundred photos from the photo library.
+    func testLookupsNextToEachOtherReadOnlyDatesNearby() {
+        let assets = (0..<20_000).map { serverAsset(at: -5 * TimeInterval($0)) }
+        var read: [Int] = []
+        let timeline = LibraryTimeline(localCount: 100_000, serverAssets: assets) { index in
+            read.append(index)
+            return Date(timeIntervalSince1970: -TimeInterval(index))
+        }
+        _ = timeline[60_000]
+        read = []
+        for position in 60_000..<60_030 {
+            _ = timeline[position]
+            _ = timeline.localRange(in: position - 12..<position + 13)
+        }
+        XCTAssertEqual(timeline.date(at: 60_000).timeIntervalSince1970, -50_000)
+        XCTAssertLessThan(read.max()! - read.min()!, 100)
+    }
+
+    /// The scrubber reads the timeline from a fetch that can be ahead of the grid's or behind it.
+    func testLookupsAreRightAfterOnesInAnotherOrder() {
+        let server = (0..<600).map { TimeInterval(-5_700 * $0 - 60) }
+        let original = (0..<2_000).map { TimeInterval(-1_800 * $0) }
+        // As many photos, one of which was dated back.
+        let changed = original.filter { $0 != original[300] } + [original[1_999] - 86_400]
+        for (scrubber, grid) in [(original, changed), (changed, original)] {
+            var local = scrubber
+            let timeline = LibraryTimeline(localCount: local.count, serverAssets: server.map(serverAsset)) {
+                Date(timeIntervalSince1970: local[$0])
+            }
+            let expected = (grid + server).sorted(by: >)
+            for position in stride(from: 1, to: timeline.count, by: 7) {
+                local = scrubber
+                _ = timeline[position]
+                local = grid
+                for position in position..<min(timeline.count, position + 3) {
+                    XCTAssertEqual(timeline.date(at: position).timeIntervalSince1970, expected[position])
+                }
+            }
+        }
+    }
+
+    func testStepsToTheNewestPhotoOfTheNextMonthWithPhotos() {
+        let dates = [(2026, 8, 20), (2026, 8, 2), (2026, 5, 31), (2026, 5, 1), (2025, 12, 25)].map { year, month, day in
+            DateComponents(calendar: .current, year: year, month: month, day: day).date!
+        }
+        func steps(older: Bool) -> [Int?] {
+            dates.indices.map { position in
+                LibraryTimeline.newestOfMonth(older: older, than: position, count: dates.count) { dates[$0] }
+            }
+        }
+        XCTAssertEqual(steps(older: true), [2, 2, 4, 4, nil])
+        XCTAssertEqual(steps(older: false), [nil, nil, 0, 0, 2])
+    }
+
+    @MainActor
+    func testScrubberReachesBothEndsBetweenTheBars() {
+        let grid = UIScrollView(frame: CGRect(x: 0, y: 0, width: 100, height: 500))
+        grid.contentInset = UIEdgeInsets(top: 40, left: 0, bottom: 60, right: 0)
+        grid.contentSize = CGSize(width: 100, height: 2_000)
+        grid.scrollPosition = 1
+        XCTAssertEqual(grid.contentOffset.y, 1_560)
+        XCTAssertEqual(grid.scrollPosition, 1)
+        grid.scrollPosition = 0
+        XCTAssertEqual(grid.contentOffset.y, -40)
+
+        grid.contentOffset.y = -120
+        XCTAssertEqual(grid.scrollPosition, 0, "pulled down to refresh")
+        grid.contentSize.height = 300
+        grid.scrollPosition = 1
+        XCTAssertEqual(grid.contentOffset.y, -40, "nothing to scroll")
+    }
+
     func testStableDigestIsTheSameInEveryLaunch() {
         // Published FNV-1a test vectors.
         XCTAssertEqual(StableDigest.of(""), 0xcbf2_9ce4_8422_2325)

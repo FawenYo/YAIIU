@@ -856,14 +856,22 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
         return fetchOptions
     }
 
+    /// The photos of the grid for reading many of them. A PHFetchResult keeps about
+    /// 300 KB for every 200 photos it has served until it is released (~150 MB for a
+    /// 100k library), and the grid's own one stays until the library changes.
+    nonisolated static func temporaryLibraryFetch() -> PHFetchResult<PHAsset> {
+        let options = libraryFetchOptions()
+        options.wantsIncrementalChangeDetails = false
+        return PHAsset.fetchAssets(with: options)
+    }
+
     @MainActor
     private func startIdentifierScan(for result: PHFetchResult<PHAsset>) -> Task<PhotoIdentifierList?, Never> {
         identifierScanTask?.cancel()
         let expectedCount = result.count
         let task = Task.detached(priority: .utility) { () -> PhotoIdentifierList? in
-            // A PHFetchResult caches every batch it has served (~150 MB for a 100k
-            // library). Read fixed windows, each from a fresh fetch released right
-            // after, so at most one window's batches are alive at once.
+            // Read fixed windows, each from a fresh fetch released right after, so at
+            // most one window's batches are alive at once.
             let chunkSize = 10_000
             var identifiers = PhotoIdentifierList()
             identifiers.reserveCapacity(expectedCount)
@@ -872,9 +880,7 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
                 if Task.isCancelled { return nil }
                 let end = min(start + chunkSize, expectedCount)
                 let completed: Bool = autoreleasepool {
-                    let options = Self.libraryFetchOptions()
-                    options.wantsIncrementalChangeDetails = false
-                    let scanResult = PHAsset.fetchAssets(with: options)
+                    let scanResult = Self.temporaryLibraryFetch()
                     // A change not yet delivered to the grid would misalign positions:
                     // require the same count and the same assets at the window edges.
                     guard scanResult.count == expectedCount,
