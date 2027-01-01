@@ -100,6 +100,8 @@
 		CT0000010000000000000001 /* PhotoLibraryStatusCountTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CT0000020000000000000001 /* PhotoLibraryStatusCountTests.swift */; };
 		A70000010000000000000001 /* DesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = A70000010000000000000002 /* DesignSystem.swift */; };
 		ML0000010000000000000001 /* MediaLoadState.swift in Sources */ = {isa = PBXBuildFile; fileRef = ML0000010000000000000002 /* MediaLoadState.swift */; };
+		FP0000010000000000000001 /* FilteredPhotos.swift in Sources */ = {isa = PBXBuildFile; fileRef = FP0000010000000000000002 /* FilteredPhotos.swift */; };
+		FP0000020000000000000001 /* FilteredPhotosTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FP0000020000000000000002 /* FilteredPhotosTests.swift */; };
 		RL0000080000000000000001 /* LibraryTimeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = RL0000080000000000000002 /* LibraryTimeline.swift */; };
 		RL0000090000000000000001 /* LibraryTimelineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = RL0000090000000000000002 /* LibraryTimelineTests.swift */; };
 		RL0000010000000000000001 /* RemoteAsset.swift in Sources */ = {isa = PBXBuildFile; fileRef = RL0000010000000000000002 /* RemoteAsset.swift */; };
@@ -250,6 +252,8 @@
 		CT0000020000000000000001 /* PhotoLibraryStatusCountTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoLibraryStatusCountTests.swift; sourceTree = "<group>"; };
 		A70000010000000000000002 /* DesignSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignSystem.swift; sourceTree = "<group>"; };
 		ML0000010000000000000002 /* MediaLoadState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaLoadState.swift; sourceTree = "<group>"; };
+		FP0000010000000000000002 /* FilteredPhotos.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilteredPhotos.swift; sourceTree = "<group>"; };
+		FP0000020000000000000002 /* FilteredPhotosTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilteredPhotosTests.swift; sourceTree = "<group>"; };
 		RL0000080000000000000002 /* LibraryTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryTimeline.swift; sourceTree = "<group>"; };
 		RL0000090000000000000002 /* LibraryTimelineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryTimelineTests.swift; sourceTree = "<group>"; };
 		RL0000010000000000000002 /* RemoteAsset.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteAsset.swift; sourceTree = "<group>"; };
@@ -407,6 +411,7 @@
 			isa = PBXGroup;
 			children = (
 				2A0000180000000000000001 /* PhotoAsset.swift */,
+				FP0000010000000000000002 /* FilteredPhotos.swift */,
 				RL0000080000000000000002 /* LibraryTimeline.swift */,
 				RL0000010000000000000002 /* RemoteAsset.swift */,
 			);
@@ -515,6 +520,7 @@
 				PI0000020000000000000001 /* PhotoInfoFormatTests.swift */,
 				PK0000020000000000000002 /* PhotoIdentifierStorageTests.swift */,
 				ML0000020000000000000002 /* PhotoPreviewStateTests.swift */,
+				FP0000020000000000000002 /* FilteredPhotosTests.swift */,
 				RL0000090000000000000002 /* LibraryTimelineTests.swift */,
 				RL0000070000000000000002 /* RemoteImageLoaderTests.swift */,
 				A70000050000000000000002 /* UserFacingTextTests.swift */,
@@ -727,6 +733,7 @@
 				A70000020000000000000001 /* AdvancedSettingsView.swift in Sources */,
 				A70000010000000000000001 /* DesignSystem.swift in Sources */,
 				ML0000010000000000000001 /* MediaLoadState.swift in Sources */,
+				FP0000010000000000000001 /* FilteredPhotos.swift in Sources */,
 				RL0000080000000000000001 /* LibraryTimeline.swift in Sources */,
 				RL0000010000000000000001 /* RemoteAsset.swift in Sources */,
 				RL0000030000000000000001 /* RemoteImageLoader.swift in Sources */,
@@ -769,6 +776,7 @@
 				PI0000010000000000000001 /* PhotoInfoFormatTests.swift in Sources */,
 				PK0000020000000000000001 /* PhotoIdentifierStorageTests.swift in Sources */,
 				ML0000020000000000000001 /* PhotoPreviewStateTests.swift in Sources */,
+				FP0000020000000000000001 /* FilteredPhotosTests.swift in Sources */,
 				RL0000090000000000000001 /* LibraryTimelineTests.swift in Sources */,
 				RL0000070000000000000001 /* RemoteImageLoaderTests.swift in Sources */,
 				A70000050000000000000001 /* UserFacingTextTests.swift in Sources */,

@@ -16,7 +16,7 @@ struct LibraryTimeline {
     /// Capture date by position among the photos of this device.
     private let localDate: (Int) -> Date
     private var localPhoto: ((Int) -> PHAsset)?
-    private var library: (count: Int, indices: [Int]?)?
+    private(set) var isFiltered = false
     /// Start of the next lookup, which is usually close by. Reading a date elsewhere
     /// can load 200 photos from the photo library.
     private var lastLookup = OSAllocatedUnfairLock(initialState: (position: 0, serverCount: 0))
@@ -115,7 +115,7 @@ struct LibraryTimeline {
     }
 
     /// Binary search; `matches` is false for the start of the range and true for the rest.
-    private static func firstIndex(in range: Range<Int>, where matches: (Int) -> Bool) -> Int {
+    static func firstIndex(in range: Range<Int>, where matches: (Int) -> Bool) -> Int {
         var low = range.lowerBound
         var high = range.upperBound
         while low < high {
@@ -127,31 +127,31 @@ struct LibraryTimeline {
 }
 
 extension LibraryTimeline {
-    /// `indices` are the positions of the displayed photos in `photos`; nil displays all
-    /// of them. `onRead` gets the position in `photos` of every photo that is read.
-    init(
-        photos: PHFetchResult<PHAsset>, indices: [Int]? = nil, serverAssets: [RemoteAsset],
-        onRead: ((Int) -> Void)? = nil
-    ) {
-        let photo = { (localIndex: Int) -> PHAsset in
-            let index = indices?[localIndex] ?? localIndex
+    /// `photos` is the whole library. `onRead` gets the position of every photo that is read.
+    init(photos: PHFetchResult<PHAsset>, serverAssets: [RemoteAsset], onRead: ((Int) -> Void)? = nil) {
+        self.init(localCount: photos.count, serverAssets: serverAssets, localPhoto: { index in
             onRead?(index)
             return photos.object(at: index)
-        }
-        self.init(localCount: indices?.count ?? photos.count, serverAssets: serverAssets) {
-            photo($0).creationDate ?? .distantPast
-        }
-        localPhoto = photo
-        library = (photos.count, indices)
+        })
     }
 
-    /// The same timeline with its photos read from another fetch of the library, which
+    init(photos: FilteredPhotos, serverAssets: [RemoteAsset]) {
+        self.init(localCount: photos.indices.count, serverAssets: serverAssets, localPhoto: { photos[$0] })
+        isFiltered = true
+    }
+
+    private init(localCount: Int, serverAssets: [RemoteAsset], localPhoto: @escaping (Int) -> PHAsset) {
+        self.init(localCount: localCount, serverAssets: serverAssets, localDate: {
+            localPhoto($0).creationDate ?? .distantPast
+        })
+        self.localPhoto = localPhoto
+    }
+
+    /// The timeline of the whole library with its photos read from another fetch, which
     /// has another order while a change is in only one of them.
     func reading(from photos: PHFetchResult<PHAsset>, onRead: @escaping (Int) -> Void) -> LibraryTimeline {
-        guard let library, library.count == photos.count else { return self }
-        var timeline = LibraryTimeline(
-            photos: photos, indices: library.indices, serverAssets: serverAssets, onRead: onRead
-        )
+        guard localCount == photos.count else { return self }
+        var timeline = LibraryTimeline(photos: photos, serverAssets: serverAssets, onRead: onRead)
         timeline.lastLookup = lastLookup
         return timeline
     }

@@ -183,15 +183,18 @@ private actor PassedPhotos {
 
     /// The capture date at `position` and the previews at `items`.
     func read(_ timeline: LibraryTimeline, dateAt position: Int, previewsAt items: [Int]) -> (Date, [UIImage?]) {
-        if loadedGroups.count >= 100 {
-            library = nil
-            loadedGroups = []
-        }
-        let library = library ?? PhotoLibraryManager.temporaryLibraryFetch()
-        self.library = library
+        var timeline = timeline
         var groups = loadedGroups
         defer { loadedGroups = groups }
-        let timeline = timeline.reading(from: library) { groups.insert($0 / 200) }
+        if !timeline.isFiltered {
+            if groups.count >= 100 {
+                library = nil
+                groups = []
+            }
+            let library = library ?? PhotoLibraryManager.temporaryLibraryFetch()
+            self.library = library
+            timeline = timeline.reading(from: library) { groups.insert($0 / 200) }
+        }
         return (timeline.date(at: position), items.map { timeline.photo(at: $0).flatMap(ThumbnailCache.preview) })
     }
 }
@@ -891,8 +894,8 @@ struct PhotoGridView: View {
     @State private var filteredTimeline = LibraryTimeline()
     /// Keep indexed fetch ownership out of State's saved value history. Existing
     /// index/generation state and refreshToken publish replacements together.
-    @State private var fetchStorage = PhotoGridFetchStorage<PHFetchResult<PHAsset>>()
-    private var filteredFetchResult: PHFetchResult<PHAsset>? {
+    @State private var fetchStorage = PhotoGridFetchStorage<FilteredPhotos>()
+    private var filteredPhotos: FilteredPhotos? {
         get { fetchStorage.filtered }
         nonmutating set { fetchStorage.filtered = newValue }
     }
@@ -900,7 +903,7 @@ struct PhotoGridView: View {
     /// Retain the last not-uploaded indices together with their owning fetch
     /// so switching filters never shows a false zero while rebuilding.
     @State private var cachedNotUploadedIndices: [Int] = []
-    private var cachedNotUploadedFetchResult: PHFetchResult<PHAsset>? {
+    private var cachedNotUploadedPhotos: FilteredPhotos? {
         get { fetchStorage.cachedNotUploaded }
         nonmutating set { fetchStorage.cachedNotUploaded = newValue }
     }
@@ -959,9 +962,22 @@ struct PhotoGridView: View {
         if currentFilter == .all { return photoLibraryManager.timeline }
         // During PhotoKit refreshes, display the last *valid* snapshot rather
         // than presenting a false empty gallery for several seconds.
-        guard let filteredFetchResult else { return LibraryTimeline() }
+        guard let filteredPhotos else { return LibraryTimeline() }
         return currentFilter == .notUploaded
-            ? LibraryTimeline(photos: filteredFetchResult, indices: filteredIndices, serverAssets: []) : filteredTimeline
+            ? LibraryTimeline(photos: filteredPhotos, serverAssets: []) : filteredTimeline
+    }
+
+    /// The photos at `indices` of the current library, whose identifiers must be known.
+    private func photos(at indices: [Int]) -> FilteredPhotos? {
+        guard let library = photoLibraryManager.fetchResult else { return nil }
+        // Cells on screen lose their photo together with the object they read it from.
+        for photos in [filteredPhotos, cachedNotUploadedPhotos].compactMap({ $0 })
+        where photos.library === library && photos.indices == indices {
+            return photos
+        }
+        return FilteredPhotos(
+            library: library, indices: indices, identifiers: photoLibraryManager.orderedLocalIdentifiers
+        )
     }
 
     /// A background PhotoKit refresh does not invalidate the old, retained
@@ -996,7 +1012,7 @@ struct PhotoGridView: View {
     }
 
     private var canSelectDisplayedPhotos: Bool {
-        timeline.localCount > 0 && (currentFilter == .all || filteredFetchResult != nil)
+        timeline.localCount > 0 && (currentFilter == .all || filteredPhotos != nil)
     }
 
     private var visibleAlbumChoices: [PhotoAlbumOption] {
@@ -1284,7 +1300,7 @@ struct PhotoGridView: View {
             // the visible list after each iCloud/content update.
             if fetchStorage.filteredIndexGeneration == photoLibraryManager.assetIndexGeneration,
                photoLibraryManager.orderedIdentifiersGeneration == photoLibraryManager.assetFetchGeneration {
-                filteredFetchResult = photoLibraryManager.fetchResult
+                filteredPhotos = photos(at: filteredIndices)
                 filteredIndicesGeneration = photoLibraryManager.assetFetchGeneration
                 isFilterLoading = false
             } else {
@@ -1721,9 +1737,7 @@ struct PhotoGridView: View {
         if currentFilter == .all {
             return photoLibraryManager.asset(at: actualIndex)
         }
-        guard let result = filteredFetchResult,
-              actualIndex >= 0, actualIndex < result.count else { return nil }
-        return result.object(at: actualIndex)
+        return filteredPhotos?.photo(at: actualIndex)
     }
 
     // MARK: - Grid Item View
@@ -1758,7 +1772,7 @@ struct PhotoGridView: View {
         PhotoGridItemView(
             photoLibraryManager: photoLibraryManager,
             statusCache: hashManager.syncStatusCache,
-            filteredFetchSnapshot: currentFilter == .all ? nil : fetchStorage.filteredSnapshot,
+            filteredPhotos: currentFilter == .all ? nil : fetchStorage.filteredSnapshot,
             assetIndex: assetIndex,
             isSelectionMode: isSelectionMode,
             selectedAssets: $selectedAssets,
@@ -1801,7 +1815,7 @@ struct PhotoGridView: View {
               photoLibraryManager.fetchResult != nil else { return false }
         // Never claim everything is backed up while that is still being checked.
         guard currentFilter == .notUploaded else { return true }
-        return filteredFetchResult != nil && !hashManager.isProcessing && !isSyncing
+        return filteredPhotos != nil && !hashManager.isProcessing && !isSyncing
             && !uploadManager.isUploading && !waitingForPostUploadRefresh
     }
 
@@ -1905,7 +1919,7 @@ struct PhotoGridView: View {
             // valid previous PHFetchResult. Keep its count visible instead of
             // replacing the number with an indefinite loading spinner.
             // Only show progress before the first filtered snapshot exists.
-            if isFilterLoading && filteredFetchResult == nil {
+            if isFilterLoading && filteredPhotos == nil {
                 ProgressView()
                     .scaleEffect(0.7)
             } else if currentFilter == .notUploaded && !canPresentNotUploadedCount {
@@ -2050,7 +2064,7 @@ struct PhotoGridView: View {
         currentFilter = filter
         filteredIndices = []
         filteredTimeline = LibraryTimeline()
-        filteredFetchResult = nil
+        filteredPhotos = nil
         fetchStorage.filteredIndexGeneration = nil
         filteredIndicesGeneration = nil
         if showingPhotoDetail { showingPhotoDetail = false }
@@ -2060,9 +2074,9 @@ struct PhotoGridView: View {
 
         switch filter {
         case .notUploaded:
-            if let previousFetch = cachedNotUploadedFetchResult {
+            if let previousPhotos = cachedNotUploadedPhotos {
                 filteredIndices = cachedNotUploadedIndices
-                filteredFetchResult = previousFetch
+                filteredPhotos = previousPhotos
                 fetchStorage.filteredIndexGeneration = fetchStorage.cachedNotUploadedIndexGeneration
                 filteredIndicesGeneration = cachedNotUploadedGeneration
             }
@@ -2137,10 +2151,10 @@ struct PhotoGridView: View {
                       self.currentFilter == filter,
                       self.photoLibraryManager.assetFetchGeneration == generation,
                       self.photoLibraryManager.orderedIdentifiersGeneration == generation,
-                      let fetchResult = self.photoLibraryManager.fetchResult else { return }
+                      let photos = self.photos(at: indices) else { return }
 
                 let timeline = LibraryTimeline(
-                    photos: fetchResult, indices: indices,
+                    photos: photos,
                     serverAssets: filter == .favorites ? self.photoLibraryManager.serverAssets.filter(\.isFavorite) : []
                 )
                 if self.showingPhotoDetail, self.filteredIndices != indices ||
@@ -2154,7 +2168,7 @@ struct PhotoGridView: View {
                 }
                 self.filteredIndices = indices
                 self.filteredTimeline = timeline
-                self.filteredFetchResult = fetchResult
+                self.filteredPhotos = photos
                 self.fetchStorage.filteredIndexGeneration = self.photoLibraryManager.assetIndexGeneration
                 self.filteredIndicesGeneration = generation
                 self.isFilterLoading = false
@@ -2272,12 +2286,12 @@ struct PhotoGridView: View {
                 indexGeneration: manager.assetIndexGeneration,
                 statusGeneration: syncStatusGeneration
             ) && manager.fetchResult != nil
-        if canReuseIndices, let result = manager.fetchResult {
-            cachedNotUploadedFetchResult = result
+        if canReuseIndices, let photos = photos(at: cachedNotUploadedIndices) {
+            cachedNotUploadedPhotos = photos
             cachedNotUploadedGeneration = manager.assetFetchGeneration
             if currentFilter == .notUploaded, !showingPhotoDetail || filteredIndices == cachedNotUploadedIndices {
                 filteredIndices = cachedNotUploadedIndices
-                filteredFetchResult = result
+                filteredPhotos = photos
                 fetchStorage.filteredIndexGeneration = manager.assetIndexGeneration
                 filteredIndicesGeneration = manager.assetFetchGeneration
                 isFilterLoading = false
@@ -2367,7 +2381,7 @@ struct PhotoGridView: View {
                       manager.orderedIdentifiersGeneration == manager.assetFetchGeneration,
                       self.syncStatusGeneration == appliedStatusGeneration,
                       self.canBuildNotUploadedFilter,
-                      let result = manager.fetchResult else { return }
+                      let photos = self.photos(at: notUploadedIndices) else { return }
 
                 let previousCount = self.cachedNotUploadedCount ?? 0
                 let newCount = notUploadedIndices.count
@@ -2391,7 +2405,7 @@ struct PhotoGridView: View {
                 // Retain a valid indexed result even when another filter is
                 // active; returning to Not Uploaded should be instantaneous.
                 self.cachedNotUploadedIndices = notUploadedIndices
-                self.cachedNotUploadedFetchResult = result
+                self.cachedNotUploadedPhotos = photos
                 self.fetchStorage.cachedNotUploadedIndexGeneration = manager.assetIndexGeneration
                 self.fetchStorage.cachedNotUploadedStatusGeneration = appliedStatusGeneration
                 self.cachedNotUploadedGeneration = manager.assetFetchGeneration
@@ -2402,11 +2416,11 @@ struct PhotoGridView: View {
                     if self.showingPhotoDetail && indicesChanged { return }
                     // Reloading every visible cell is only needed when positions
                     // or the fetch they index into actually changed.
-                    let needsRebind = indicesChanged || self.filteredFetchResult !== result
+                    let needsRebind = indicesChanged || self.filteredPhotos !== photos
                     if indicesChanged {
                         self.filteredIndices = notUploadedIndices
                     }
-                    self.filteredFetchResult = result
+                    self.filteredPhotos = photos
                     self.fetchStorage.filteredIndexGeneration = manager.assetIndexGeneration
                     self.filteredIndicesGeneration = manager.assetFetchGeneration
                     self.isFilterLoading = false
@@ -2442,12 +2456,10 @@ struct PhotoGridView: View {
     }
 
     /// PhotoKit loads 200 photos when the first of them is read, which drops frames
-    /// on the main thread. Those of a filter are spread over the library: reading
-    /// ahead would load 200 for each of them.
+    /// on the main thread.
     private func readPhotos(around displayIndex: Int) {
         let timeline = timeline
-        guard currentFilter == .all, displayIndex < timeline.count,
-              displayIndex / 50 != lastReadGroup else { return }
+        guard displayIndex < timeline.count, displayIndex / 50 != lastReadGroup else { return }
         lastReadGroup = displayIndex / 50
         let positions = max(0, displayIndex - 150)..<min(timeline.count, displayIndex + 150)
         Task.detached(priority: .userInitiated) { positions.forEach { _ = timeline.date(at: $0) } }
@@ -2518,10 +2530,9 @@ struct PhotoGridView: View {
 
         // For Favorites/album/not-uploaded views, neighboring display items can
         // be far apart in the full library. Preheat only those visible neighbors.
-        guard filteredIndicesGeneration == photoLibraryManager.assetFetchGeneration else { return }
-        let assets = filteredIndices[localRange].compactMap {
-            photoLibraryManager.asset(at: $0)
-        }
+        guard filteredIndicesGeneration == photoLibraryManager.assetFetchGeneration,
+              let filteredPhotos else { return }
+        let assets = localRange.map { filteredPhotos[$0] }
         let currentIDs = Set(assets.map(\.localIdentifier))
         let oldIDs = Set(lastPrefetchedFilteredAssets.map(\.localIdentifier))
         let stale = lastPrefetchedFilteredAssets.filter { !currentIDs.contains($0.localIdentifier) }
@@ -2623,13 +2634,10 @@ struct PhotoGridView: View {
     /// selects or uploads the result.
     private func collectNotUploaded(thenUpload: Bool) {
         let statusCache = hashManager.syncStatusCache
+        let filteredPhotos = currentFilter == .all ? nil : filteredPhotos
         guard canSelectDisplayedPhotos, !isSelectingAll,
-              let fetchResult = currentFilter == .all
-                ? photoLibraryManager.fetchResult : filteredFetchResult else { return }
+              let fetchResult = filteredPhotos?.library ?? photoLibraryManager.fetchResult else { return }
         let selectedFilter = currentFilter
-        // The visible indices belong to the retained fetch, not necessarily
-        // the manager's newest PhotoKit generation.
-        let visibleIndices: [Int]? = currentFilter == .all ? nil : filteredIndices
         // The in-memory identifier snapshot avoids PhotoKit object faulting,
         // but is only position-compatible with the fetch it was built from.
         let manager = photoLibraryManager
@@ -2649,12 +2657,11 @@ struct PhotoGridView: View {
                     ids.insert(id)
                 }
             }
-            if let visibleIndices {
-                ids.reserveCapacity(visibleIndices.count)
-                for index in visibleIndices {
+            if let filteredPhotos {
+                ids.reserveCapacity(filteredPhotos.indices.count)
+                for index in filteredPhotos.indices {
                     if Task.isCancelled { return }
-                    guard index >= 0, index < fetchResult.count else { continue }
-                    include(identifiers?[index] ?? fetchResult.object(at: index).localIdentifier)
+                    include(filteredPhotos.identifiers[index])
                 }
             } else if let identifiers {
                 ids.reserveCapacity(identifiers.count / 4)
@@ -2676,7 +2683,7 @@ struct PhotoGridView: View {
             await MainActor.run {
                 guard !Task.isCancelled else { return }
                 let displayedFetch = self.currentFilter == .all
-                    ? self.photoLibraryManager.fetchResult : self.filteredFetchResult
+                    ? self.photoLibraryManager.fetchResult : self.filteredPhotos?.library
                 self.isSelectingAll = false
                 guard self.currentFilter == selectedFilter, displayedFetch === fetchResult else { return }
                 if thenUpload {
@@ -2811,7 +2818,7 @@ private struct PhotoGridItemView: View {
     /// Read in body rather than subscribed per cell, so a status flush costs
     /// no Combine delivery per cell.
     let statusCache: PhotoStatusTable
-    let filteredFetchSnapshot: PhotoGridFetchStorage<PHFetchResult<PHAsset>>.Snapshot?
+    let filteredPhotos: PhotoGridFetchStorage<FilteredPhotos>.Snapshot?
     let assetIndex: Int
     let isSelectionMode: Bool
     @Binding var selectedAssets: Set<String>
@@ -2896,22 +2903,17 @@ private struct PhotoGridItemView: View {
     
     private func loadAsset() {
         let newAsset: PHAsset?
-        if let binding = filteredFetchSnapshot {
+        if let filteredPhotos {
             // An expired filtered binding stays empty. Falling back to the
             // manager would resolve this old index against a different fetch.
-            let snapshot = binding.value
-            newAsset = if let snapshot, assetIndex >= 0 && assetIndex < snapshot.count {
-                snapshot.object(at: assetIndex)
-            } else {
-                nil
-            }
+            newAsset = filteredPhotos.value?.photo(at: assetIndex)
         } else {
             newAsset = photoLibraryManager.asset(at: assetIndex)
         }
         asset = newAsset
         if let id = newAsset?.localIdentifier {
-            let isCurrentFetch = filteredFetchSnapshot == nil ||
-                filteredFetchSnapshot?.value === photoLibraryManager.fetchResult
+            let isCurrentFetch = filteredPhotos == nil ||
+                filteredPhotos?.value?.library === photoLibraryManager.fetchResult
             if isCurrentFetch {
                 // Compare PhotoKit's actual cache invalidation revision, rather
                 // than a mutable changed-ID set from the latest notification.
