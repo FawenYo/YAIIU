@@ -87,10 +87,16 @@ struct LibraryTimeline {
         let possible = max(0, position - localCount)..<min(position, serverAssets.count)
         // A server asset is among the first `position` items when the local photo
         // that would fill the last of them is older.
-        let count = Self.firstIndex(in: near.clamped(to: possible)) {
-            localDate(position - $0 - 1) >= serverAssets[$0].creationDate
+        let isBehind = { (index: Int) in localDate(position - index - 1) >= serverAssets[index].creationDate }
+        let range = near.clamped(to: possible)
+        var count = Self.firstIndex(in: range, where: isBehind)
+        // The last lookup can be from a fetch with another order; see `reading(from:onRead:)`.
+        if count == range.lowerBound, count > possible.lowerBound, isBehind(count - 1) {
+            count = Self.firstIndex(in: possible.lowerBound..<count, where: isBehind)
+        } else if count == range.upperBound, count < possible.upperBound, !isBehind(count) {
+            count = Self.firstIndex(in: count..<possible.upperBound, where: isBehind)
         }
-        lastLookup.withLock { $0 = (position, count) }
+        lastLookup.withLock { [count] in $0 = (position, count) }
         return count
     }
 
@@ -139,8 +145,8 @@ extension LibraryTimeline {
         library = (photos.count, indices)
     }
 
-    /// The same timeline with its photos read from another fetch of the library.
-    /// Positions differ when that one already has a change which is not shown yet.
+    /// The same timeline with its photos read from another fetch of the library, which
+    /// has another order while a change is in only one of them.
     func reading(from photos: PHFetchResult<PHAsset>, onRead: @escaping (Int) -> Void) -> LibraryTimeline {
         guard let library, library.count == photos.count else { return self }
         var timeline = LibraryTimeline(

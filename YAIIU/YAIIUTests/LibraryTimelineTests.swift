@@ -93,6 +93,29 @@ final class LibraryTimelineTests: XCTestCase {
         XCTAssertLessThan(read.max()! - read.min()!, 100)
     }
 
+    /// The scrubber reads the timeline from a fetch that can be ahead of the grid's or behind it.
+    func testLookupsAreRightAfterOnesInAnotherOrder() {
+        let server = (0..<600).map { TimeInterval(-5_700 * $0 - 60) }
+        let original = (0..<2_000).map { TimeInterval(-1_800 * $0) }
+        // As many photos, one of which was dated back.
+        let changed = original.filter { $0 != original[300] } + [original[1_999] - 86_400]
+        for (scrubber, grid) in [(original, changed), (changed, original)] {
+            var local = scrubber
+            let timeline = LibraryTimeline(localCount: local.count, serverAssets: server.map(serverAsset)) {
+                Date(timeIntervalSince1970: local[$0])
+            }
+            let expected = (grid + server).sorted(by: >)
+            for position in stride(from: 1, to: timeline.count, by: 7) {
+                local = scrubber
+                _ = timeline[position]
+                local = grid
+                for position in position..<min(timeline.count, position + 3) {
+                    XCTAssertEqual(timeline.date(at: position).timeIntervalSince1970, expected[position])
+                }
+            }
+        }
+    }
+
     func testStepsToTheNewestPhotoOfTheNextMonthWithPhotos() {
         let dates = [(2026, 8, 20), (2026, 8, 2), (2026, 5, 31), (2026, 5, 1), (2025, 12, 25)].map { year, month, day in
             DateComponents(calendar: .current, year: year, month: month, day: day).date!
