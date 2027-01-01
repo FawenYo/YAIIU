@@ -184,11 +184,11 @@ private struct GridScrubber: View {
     /// Position of the grid when the drag began.
     @State private var dragStart: CGFloat?
 
-    private let handleSize = CGSize(width: 44, height: 56)
+    private let handleSize: CGFloat = 48
 
     var body: some View {
         GeometryReader { geometry in
-            let travel = max(1, geometry.size.height - handleSize.height)
+            let travel = max(1, geometry.size.height - handleSize)
             ZStack {
                 if state.isVisible || isVoiceOverEnabled {
                     handle
@@ -220,17 +220,22 @@ private struct GridScrubber: View {
     }
 
     private var handle: some View {
-        Image(systemName: "chevron.up.chevron.down")
-            .font(.system(size: 15, weight: .semibold))
-            .frame(width: handleSize.width, height: handleSize.height)
-            .floatingCapsule()
-            .overlay(alignment: .trailing) { monthLabel }
-            .padding(.trailing, 4)
-            .contentShape(Rectangle())
-            .accessibilityElement()
-            .accessibilityLabel(L10n.PhotoGrid.goToDate)
-            .accessibilityValue(state.month)
-            .accessibilityAdjustableAction(onAdjust)
+        VStack(spacing: 5) {
+            Image(systemName: "chevron.up")
+            Image(systemName: "chevron.down")
+        }
+        .font(.system(size: 8, weight: .heavy))
+        .offset(x: -4)
+        .frame(width: handleSize, height: handleSize)
+        .floatingCapsule()
+        // Only the drawing reaches beyond the edge, the touch area does not.
+        .offset(x: 20)
+        .overlay(alignment: .trailing) { monthLabel }
+        .contentShape(Rectangle())
+        .accessibilityElement()
+        .accessibilityLabel(L10n.PhotoGrid.goToDate)
+        .accessibilityValue(state.month)
+        .accessibilityAdjustableAction(onAdjust)
     }
 
     private var monthLabel: some View {
@@ -245,7 +250,7 @@ private struct GridScrubber: View {
             }
         }
         .fixedSize()
-        .padding(.trailing, handleSize.width + 12)
+        .padding(.trailing, handleSize + 12)
         .animation(.easeOut(duration: 0.15), value: isDragging)
     }
 }
@@ -483,8 +488,10 @@ final class GridCellLocator {
         collectionView.layoutIfNeeded()
     }
 
-    func scroll(to position: CGFloat) {
-        collectionView?.scrollPosition = position
+    /// See `UIScrollView.scrollPosition`.
+    var position: CGFloat {
+        get { collectionView?.scrollPosition ?? 0 }
+        set { collectionView?.scrollPosition = newValue }
     }
 
     /// Scrolls the row of a photo to the top of the grid.
@@ -548,11 +555,7 @@ private struct PhotoGridCollectionView<Cell: View>: UIViewRepresentable {
         let coordinator = context.coordinator
         let previous = coordinator.parent
         coordinator.parent = self
-        coordinator.isUpdating = true
-        defer {
-            coordinator.isUpdating = false
-            DispatchQueue.main.async { coordinator.updateScrubberPosition(of: collectionView) }
-        }
+        coordinator.publishPosition(of: collectionView)
         coordinator.inputsVersion &+= 1
         coordinator.applyDragHandlers()
 
@@ -579,8 +582,6 @@ private struct PhotoGridCollectionView<Cell: View>: UIViewRepresentable {
         var parent: PhotoGridCollectionView
         let dragSelection = DragSelectionGesture()
         private var isScrolledPastTop = false
-        /// A SwiftUI update can move the grid, but must not publish changes.
-        var isUpdating = false
         /// Bumped on every SwiftUI update; cells record the version they were built from.
         var inputsVersion = 0
 
@@ -669,17 +670,21 @@ private struct PhotoGridCollectionView<Cell: View>: UIViewRepresentable {
             parent.scrubber.hideSoon()
         }
 
-        func updateScrubberPosition(of scrollView: UIScrollView) {
-            let position = scrollView.scrollPosition
-            if position != parent.scrubber.position { parent.scrubber.position = position }
+        /// A filter change or a rotation moves the grid during a SwiftUI update,
+        /// which must not publish changes.
+        func publishPosition(of scrollView: UIScrollView) {
+            DispatchQueue.main.async { [self] in
+                let position = scrollView.scrollPosition
+                if position != parent.scrubber.position { parent.scrubber.position = position }
+                let isPast = scrollView.contentOffset.y + scrollView.adjustedContentInset.top > 0
+                guard isPast != isScrolledPastTop else { return }
+                isScrolledPastTop = isPast
+                parent.onScrolledPastTopChanged(isPast)
+            }
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
-            if !isUpdating { updateScrubberPosition(of: scrollView) }
-            let isPast = scrollView.contentOffset.y + scrollView.adjustedContentInset.top > 0
-            guard isPast != isScrolledPastTop else { return }
-            isScrolledPastTop = isPast
-            parent.onScrolledPastTopChanged(isPast)
+            publishPosition(of: scrollView)
         }
 
         @objc func handleRefresh(_ sender: UIRefreshControl) {
@@ -1467,9 +1472,11 @@ struct PhotoGridView: View {
                     .overlay {
                         if displayCount > 0 {
                             GridScrubber(
-                                state: scrubberState, onScrub: { cellLocator.scroll(to: $0) }, onAdjust: scrollByMonth
+                                state: scrubberState, onScrub: { cellLocator.position = $0 }, onAdjust: scrollByMonth
                             )
                             .padding(.vertical, 8)
+                            // In landscape the grid ends before the screen does.
+                            .clipped()
                         }
                     }
                     .sensoryFeedback(.selection, trigger: selectedAssets.count)
@@ -1556,6 +1563,8 @@ struct PhotoGridView: View {
                   date: { captureDate(at: $0) ?? .distantPast }
               ) else { return }
         cellLocator.scrollToTop(item: target)
+        // Before the grid reports the move, which would clear the month again.
+        scrubberState.position = cellLocator.position
         scrubberState.monthTarget = (target, displayCount)
         refreshCurrentVisibleDate()
     }
