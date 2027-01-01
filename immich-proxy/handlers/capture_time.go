@@ -80,16 +80,20 @@ func captureTimeSidecar(path, createdAt string) (string, error) {
 	// when they have none.
 	hasOffset := tags[0] != "-" || tags[1] != "-"
 	hasLocation := tags[2] != "-" && tags[3] != "-" && (tags[2] != "0" || tags[3] != "0")
+	dates := tags[4:]
+	for _, date := range dates {
+		// Dates in XMP can carry an offset of their own.
+		if _, err := time.Parse("2006:01:02 15:04:05Z07:00", date); err == nil {
+			hasOffset = true
+		}
+	}
 	if hasOffset || hasLocation {
 		return "", nil
 	}
 
 	captured := created
-	for _, tag := range tags[4:] {
-		if _, err := time.Parse("2006:01:02 15:04:05Z07:00", tag); err == nil {
-			return "", nil
-		}
-		local, err := time.Parse("2006:01:02 15:04:05", tag)
+	for _, date := range dates {
+		local, err := time.Parse("2006:01:02 15:04:05", date)
 		if err != nil {
 			continue
 		}

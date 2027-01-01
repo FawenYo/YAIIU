@@ -39,6 +39,8 @@ func TestUploadStatesCaptureTimeOfImage(t *testing.T) {
 			[]string{"-DateTimeOriginal=2018:08:29 10:00:00", "-OffsetTimeOriginal=+09:00"}, ""},
 		{"states its offset in XMP", "2018-08-29T09:00:00+08:00",
 			[]string{"-XMP-exif:DateTimeOriginal=2018:08:29 10:00:00+09:00"}, ""},
+		{"states its offset in another XMP date", "2018-08-29T10:00:00+08:00",
+			[]string{"-EXIF:DateTimeOriginal=2018:08:29 10:00:00", "-XMP-xmp:CreateDate=2018:08:29 10:00:00+09:00"}, ""},
 		{"has a location", "2018-08-29T09:00:00+08:00",
 			[]string{"-DateTimeOriginal=2018:08:29 10:00:00", "-GPSLatitude=35.68", "-GPSLatitudeRef=N", "-GPSLongitude=139.76", "-GPSLongitudeRef=E"}, ""},
 		{"date changed in Photos", "2020-01-01T12:07:00+08:00",

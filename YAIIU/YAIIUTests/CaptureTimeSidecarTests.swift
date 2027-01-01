@@ -28,6 +28,21 @@ final class CaptureTimeSidecarTests: XCTestCase {
         }
     }
 
+    /// PhotoKit took the local time for the one in Taipei, although the photo
+    /// states another timezone in XMP.
+    func testKeepsTimezoneStatedOnlyInXMP() throws {
+        let exif = [kCGImagePropertyExifDateTimeOriginal: "2018:08:29 10:00:00"]
+        for (path, date, expected) in [
+            ("xmp:CreateDate", "2018-08-29T10:00:00+09:00", "2018-08-29T10:00:00+09:00"),
+            ("photoshop:DateCreated", "2018-08-29T10:00:00-03:30", "2018-08-29T10:00:00-03:30"),
+            ("xmp:CreateDate", "2018-08-29T10:00:00Z", "2018-08-29T10:00:00+00:00"),
+            ("xmp:CreateDate", "2018-08-29T10:00:00", "2018-08-29T10:00:00+08:00"),
+        ] {
+            let xmp = try sidecar(exif: exif, xmp: (path, date), createdAt: "2018-08-29T02:00:00Z")
+            XCTAssertEqual(try captureTime(in: xmp), expected, "\(path) \(date)")
+        }
+    }
+
     func testLeavesPhotosAloneThatNeedNoCaptureTime() throws {
         let exif = [kCGImagePropertyExifDateTimeOriginal: "2018:08:29 10:00:00"]
         let createdAt = "2018-08-29T01:00:00Z"
@@ -43,6 +58,7 @@ final class CaptureTimeSidecarTests: XCTestCase {
 
     private func sidecar(
         exif: [CFString: String],
+        xmp: (path: String, value: String)? = nil,
         location: (latitude: Double, longitude: Double)? = nil,
         format: String = "jpeg",
         mimeType: String? = nil,
@@ -59,7 +75,17 @@ final class CaptureTimeSidecarTests: XCTestCase {
         }
         let image = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image { $0.fill(CGRect(x: 0, y: 0, width: 4, height: 4)) }
         let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.\(format)" as CFString, 1, nil))
-        CGImageDestinationAddImage(destination, try XCTUnwrap(image.cgImage), properties as CFDictionary)
+        if let xmp {
+            // ImageIO writes either properties or metadata, so the EXIF date is set the same way.
+            let metadata = CGImageMetadataCreateMutable()
+            for (key, value) in exif {
+                XCTAssertTrue(CGImageMetadataSetValueMatchingImageProperty(metadata, kCGImagePropertyExifDictionary, key, value as CFString))
+            }
+            XCTAssertTrue(CGImageMetadataSetValueWithPath(metadata, nil, xmp.path as CFString, xmp.value as CFString))
+            CGImageDestinationAddImageAndMetadata(destination, try XCTUnwrap(image.cgImage), metadata, nil)
+        } else {
+            CGImageDestinationAddImage(destination, try XCTUnwrap(image.cgImage), properties as CFDictionary)
+        }
         XCTAssertTrue(CGImageDestinationFinalize(destination))
         return CaptureTimeSidecar.xmp(
             forImageAt: url,
