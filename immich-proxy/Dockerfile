@@ -20,7 +20,7 @@ FROM alpine:latest
 
 WORKDIR /app
 
-# Install runtime certificates and the ExifTool CLI for lossless image metadata updates.
+# Install runtime certificates and the ExifTool CLI for reading image metadata.
 # Note: perl-image-exiftool ships only the Perl modules; the CLI lives in `exiftool`.
 RUN apk --no-cache add ca-certificates exiftool
 

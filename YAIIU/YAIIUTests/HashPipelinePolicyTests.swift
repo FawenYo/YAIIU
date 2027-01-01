@@ -1,4 +1,5 @@
 import Combine
+import CryptoKit
 import Foundation
 import XCTest
 @testable import YAIIU
@@ -435,32 +436,6 @@ final class HashPipelinePolicyTests: XCTestCase {
         XCTAssertEqual(admittedAfterRelease, 1)
     }
 
-    func testFileHasherProducesExpectedSHA1WithExplicitCancellationHook() throws {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("hash-test-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: url) }
-
-        try Data("abc".utf8).write(to: url)
-        let result = try FileHasher.sha1Hex(ofFileAt: url, shouldCancel: { false })
-
-        XCTAssertEqual(result.hash, "a9993e364706816aba3e25717850c26c9cd0d89d")
-        XCTAssertEqual(result.size, 3)
-    }
-
-    func testFileHasherHonorsExplicitCancellationHook() throws {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("hash-cancel-test-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: url) }
-
-        try Data(repeating: 0xAB, count: 1024).write(to: url)
-
-        XCTAssertThrowsError(
-            try FileHasher.sha1Hex(ofFileAt: url, shouldCancel: { true })
-        ) { error in
-            XCTAssertTrue(error is CancellationError)
-        }
-    }
-
     func testPhotoKitRequestSlotsAdmitUpToRequestWindow() async {
         let slots = ResourceBudget(limit: Int64(HashPipelinePolicy.photoKitRequestWindow))
 
@@ -511,14 +486,9 @@ final class HashPipelinePolicyTests: XCTestCase {
         XCTAssertEqual(stats.summary(now: 100).mebibytesPerSecond, 0)
     }
 
-    func testStreamingHashMatchesFileHasherForSameBytes() async throws {
+    func testStreamingHashMatchesSHA1OfWholeFile() async throws {
         let first = Data(repeating: 0x11, count: 700_000)
         let second = Data(repeating: 0x22, count: 300_001)
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("stream-hash-test-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: url) }
-        try (first + second).write(to: url)
-        let expected = try FileHasher.sha1Hex(ofFileAt: url, shouldCancel: { false })
 
         let request = StreamingHashRequest()
         let result = try await withCheckedThrowingContinuation { continuation in
@@ -528,8 +498,9 @@ final class HashPipelinePolicyTests: XCTestCase {
             request.finish(error: nil)
         }
 
-        XCTAssertEqual(result.hash, expected.hash)
-        XCTAssertEqual(result.size, expected.size)
+        let expected = Insecure.SHA1.hash(data: first + second).map { String(format: "%02x", $0) }.joined()
+        XCTAssertEqual(result.hash, expected)
+        XCTAssertEqual(result.size, 1_000_001)
     }
 
     func testStreamingHashPropagatesDeliveryError() async {

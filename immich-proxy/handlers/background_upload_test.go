@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -113,7 +114,7 @@ func TestInterruptedUploadIsIncompleteAtImmich(t *testing.T) {
 	for name, request := range map[string]string{
 		"known length":           "X-Filename: clip.mov\r\nContent-Length: 1000\r\n\r\npartial file",
 		"unknown length":         "X-Filename: clip.mov\r\nTransfer-Encoding: chunked\r\n\r\nc\r\npartial file\r\n",
-		"image without filename": "X-Timezone-Offset: +08:00\r\nContent-Length: 1000\r\n\r\npartial file",
+		"image without filename": "Content-Length: 1000\r\n\r\npartial file",
 	} {
 		t.Run(name, func(t *testing.T) {
 			complete := make(chan struct{}, 1)
@@ -206,7 +207,7 @@ func TestBackgroundUploadPreservesBytes(t *testing.T) {
 			defer immich.Close()
 			content := []byte(test.start + strings.Repeat("0123456789", 1000))
 			req := httptest.NewRequest(http.MethodPost, "/api/assets/background", bytes.NewReader(content))
-			req.Header.Set("X-Timezone-Offset", "+08:00")
+			req.Header.Set("X-File-Created-At", "2018-08-29T09:00:00+08:00")
 			if test.header != "" {
 				req.Header.Set("X-Filename", test.header)
 			}
@@ -218,8 +219,8 @@ func TestBackgroundUploadPreservesBytes(t *testing.T) {
 			if upload["filename"] != test.wantName || upload["contentType"] != test.wantType {
 				t.Fatalf("uploaded as %s (%s)", upload["filename"], upload["contentType"])
 			}
-			if strings.Contains(upload["metadata"], "sourceChecksum") {
-				t.Fatal("unchanged file has a source checksum")
+			if upload["sidecar"] != "" {
+				t.Fatalf("unexpected sidecar: %s", upload["sidecar"])
 			}
 		})
 	}
@@ -290,17 +291,24 @@ func newFakeImmich(t *testing.T) (*fakeImmich, *httptest.Server) {
 		for key, values := range r.MultipartForm.Value {
 			fields[key] = values[0]
 		}
+		read := func(part *multipart.FileHeader) string {
+			file, err := part.Open()
+			if err != nil {
+				t.Errorf("open file part: %v", err)
+				return ""
+			}
+			defer file.Close()
+			content, _ := io.ReadAll(file)
+			return string(content)
+		}
 		part := r.MultipartForm.File["assetData"][0]
 		fields["filename"] = part.Filename
 		fields["contentType"] = part.Header.Get("Content-Type")
-		file, err := part.Open()
-		if err != nil {
-			t.Errorf("open file part: %v", err)
-			return
+		fields["file"] = read(part)
+		if sidecars := r.MultipartForm.File["sidecarData"]; len(sidecars) > 0 {
+			fields["sidecarName"] = sidecars[0].Filename
+			fields["sidecar"] = read(sidecars[0])
 		}
-		defer file.Close()
-		content, _ := io.ReadAll(file)
-		fields["file"] = string(content)
 		fake.uploads <- fields
 		w.WriteHeader(http.StatusCreated)
 		_, _ = io.WriteString(w, `{"id":"id-`+fields["filename"]+`","duplicate":false}`)

@@ -50,8 +50,14 @@ POST /api/assets/background
 ```
 
 Files are streamed to Immich as they arrive, so memory use does not depend on
-their size. Only JPEG and PNG files with an `X-Timezone-Offset` header are written
-to a temporary file first, because ExifTool needs the complete image.
+their size. Only JPEG and PNG files are written to a temporary file first, because
+ExifTool needs the complete image.
+
+Files always reach Immich unchanged, because it recognizes a duplicate only by the
+checksum of the file. A JPEG or PNG with neither a timezone nor a location gets an
+XMP sidecar with its capture time; Immich would otherwise take its local time for
+UTC. The timezone offset is the distance between the local time in the image and
+`X-File-Created-At`.
 
 Immich identifies a file by its extension. If the filename has none, the proxy
 adds one based on the file content or `X-Content-Type`.
@@ -67,13 +73,12 @@ path; an interrupted upload starts over from the beginning.
 | `x-api-key`          | Yes      | Immich API key for authentication                  |
 | `X-Device-Asset-Id`  | No       | Unique identifier for the asset                    |
 | `X-Device-Id`        | No       | Device identifier (default: `ios-immich-uploader`) |
-| `X-File-Created-At`  | No       | ISO8601 timestamp of file creation                 |
+| `X-File-Created-At`  | No       | ISO8601 timestamp of file creation. Its timezone is used for images without a capture time |
 | `X-File-Modified-At` | No       | ISO8601 timestamp of file modification             |
 | `X-Is-Favorite`      | No       | Whether the asset is a favorite (default: `false`) |
 | `X-Filename`         | No       | Original filename of the asset                     |
 | `X-Filename-Encoding` | No      | `percent` when `X-Filename` is percent-encoded UTF-8. iOS cuts a header value off at its first non-ASCII character, so such names must be encoded |
 | `X-Content-Type`     | No       | MIME type of the asset                             |
-| `X-Timezone-Offset`  | No       | EXIF offset (`+08:00`) added only when an image lacks `OffsetTimeOriginal` |
 
 ### Request Body
 
@@ -100,7 +105,7 @@ export IMMICH_SERVER_URL=http://your-immich-server:2283
 go run .
 ```
 
-ExifTool is optional; when it is missing, the proxy logs a warning and forwards uploads with their original metadata instead of failing them.
+ExifTool is optional; when it is missing, the proxy logs a warning and forwards uploads without a capture time sidecar instead of failing them.
 
 ```bash
 # macOS

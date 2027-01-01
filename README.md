@@ -56,8 +56,8 @@ At the moment, this is **not yet supported** by the official Immich iOS app.
 - 🖼 **JPEG + RAW upload support**
   - Correctly uploads both resources from Apple Photos
 - 🕐 **Capture timezone preservation**
-  - Adds missing EXIF timezone information during upload so Immich can determine the photo's original timezone
-  - Preserves any timezone metadata already present in the image
+  - Tells Immich the original timezone of photos that do not state it
+  - Uploads every photo unchanged, so Immich recognizes photos it already has
 - 🚀 **iOS 26.1+ Background Upload Support**
   - Utilizes Apple's new `PHBackgroundResourceUploadExtension` API
   - Enables true background photo uploads

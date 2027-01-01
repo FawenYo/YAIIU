@@ -65,12 +65,12 @@ type BackgroundUploadRequest struct {
 	ICloudId       string `json:"iCloudId,omitempty"`
 	Latitude       string `json:"latitude,omitempty"`
 	Longitude      string `json:"longitude,omitempty"`
-	TimezoneOffset string `json:"timezoneOffset,omitempty"`
 	// PhotoKit adjustment time read before the bytes; absent when unedited.
 	AdjustmentTime string `json:"adjustmentTime,omitempty"`
 	// Set from the pairing store when this still's paired video already uploaded.
 	LivePhotoVideoID string `json:"livePhotoVideoId,omitempty"`
-	SourceChecksum   string `json:"-"`
+	// XMP for Immich to read along with the file.
+	Sidecar string `json:"-"`
 }
 
 // MobileAppMetadata represents the metadata value for mobile-app key
@@ -80,7 +80,6 @@ type MobileAppMetadata struct {
 	AdjustmentTime string `json:"adjustmentTime,omitempty"`
 	Latitude       string `json:"latitude,omitempty"`
 	Longitude      string `json:"longitude,omitempty"`
-	SourceChecksum string `json:"sourceChecksum,omitempty"`
 }
 
 // RemoteAssetMetadataItem represents a metadata item to send to Immich
@@ -191,7 +190,7 @@ func BackgroundUploadHandler(immichServerURL string) http.HandlerFunc {
 			log.Printf("[%s] Incomplete metadata, uploading as %s (%s)", clientIP, metadata.Filename, metadata.ContentType)
 		}
 
-		image, err := storeWithTimezoneOffset(file, metadata.Filename, metadata.TimezoneOffset, clientIP)
+		image, err := storeImage(file, metadata.Filename, clientIP)
 		if err != nil {
 			fail("Failed to store image", http.StatusInternalServerError, err)
 			return
@@ -199,7 +198,13 @@ func BackgroundUploadHandler(immichServerURL string) http.HandlerFunc {
 		if image != nil {
 			defer image.remove()
 			file, size = image.File, image.size
-			metadata.SourceChecksum = image.sourceChecksum
+			// Not metadata.FileCreatedAt, which defaults to the current time.
+			metadata.Sidecar, err = captureTimeSidecar(image.Name(), r.Header.Get("X-File-Created-At"))
+			if err != nil {
+				log.Printf("[%s] Skipping the timezone check: %v", clientIP, err)
+			} else if metadata.Sidecar != "" {
+				log.Printf("[%s] Adding the capture time to %s", clientIP, metadata.Filename)
+			}
 		}
 
 		pair := livePhotoPairFromRequest(r)
@@ -371,7 +376,6 @@ func extractMetadata(r *http.Request) BackgroundUploadRequest {
 		ICloudId:       r.Header.Get("X-iCloud-Id"),
 		Latitude:       r.Header.Get("X-Latitude"),
 		Longitude:      r.Header.Get("X-Longitude"),
-		TimezoneOffset: r.Header.Get("X-Timezone-Offset"),
 		AdjustmentTime: r.Header.Get("X-Adjustment-Time"),
 	}
 
@@ -406,9 +410,6 @@ func extractMetadata(r *http.Request) BackgroundUploadRequest {
 	}
 	if metadata.Longitude == "" {
 		metadata.Longitude = query.Get("longitude")
-	}
-	if metadata.TimezoneOffset == "" {
-		metadata.TimezoneOffset = query.Get("timezoneOffset")
 	}
 
 	// Set defaults
@@ -467,7 +468,7 @@ func multipartEnvelope(metadata BackgroundUploadRequest) (head, tail []byte, con
 	}
 
 	// Include reconciliation metadata when the upload supplies it.
-	if metadata.ICloudId != "" || metadata.SourceChecksum != "" {
+	if metadata.ICloudId != "" {
 		metadataItem := RemoteAssetMetadataItem{
 			Key: "mobile-app",
 			Value: MobileAppMetadata{
@@ -475,7 +476,6 @@ func multipartEnvelope(metadata BackgroundUploadRequest) (head, tail []byte, con
 				CreatedAt:      metadata.FileCreatedAt,
 				Latitude:       metadata.Latitude,
 				Longitude:      metadata.Longitude,
-				SourceChecksum: metadata.SourceChecksum,
 				AdjustmentTime: metadata.AdjustmentTime,
 			},
 		}
@@ -488,12 +488,22 @@ func multipartEnvelope(metadata BackgroundUploadRequest) (head, tail []byte, con
 		}
 	}
 
-	// Add the file with proper Content-Type
-	h := make(textproto.MIMEHeader)
-	h.Set("Content-Disposition", multipart.FileContentDisposition("assetData", metadata.Filename))
-	h.Set("Content-Type", metadata.ContentType)
-
-	if _, err := writer.CreatePart(h); err != nil {
+	createFile := func(field, filename, contentType string) (io.Writer, error) {
+		h := make(textproto.MIMEHeader)
+		h.Set("Content-Disposition", multipart.FileContentDisposition(field, filename))
+		h.Set("Content-Type", contentType)
+		return writer.CreatePart(h)
+	}
+	if metadata.Sidecar != "" {
+		sidecar, err := createFile("sidecarData", metadata.Filename+".xmp", "application/xml")
+		if err != nil {
+			return nil, nil, "", fmt.Errorf("failed to create sidecar: %w", err)
+		}
+		if _, err := io.WriteString(sidecar, metadata.Sidecar); err != nil {
+			return nil, nil, "", fmt.Errorf("failed to write sidecar: %w", err)
+		}
+	}
+	if _, err := createFile("assetData", metadata.Filename, metadata.ContentType); err != nil {
 		return nil, nil, "", fmt.Errorf("failed to create form file: %w", err)
 	}
 	headLength := envelope.Len()

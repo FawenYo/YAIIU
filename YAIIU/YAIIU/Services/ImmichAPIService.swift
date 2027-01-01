@@ -80,7 +80,7 @@ class ImmichAPIService: NSObject {
     private var uploadSession: URLSession!
     private var uploadDelegates: [Int: UploadTaskDelegate] = [:]
     private let delegateQueue = DispatchQueue(label: "com.yaiiu.upload.delegate", attributes: .concurrent)
-    // Keep PhotoKit export/metadata rewriting sequential to protect memory.
+    // Keep PhotoKit export sequential to protect memory.
     // Once a stream starts, the UploadManager transfer budget (2) bounds
     // actual concurrent network sends independently of this gate.
     private static let uploadPreparationGate = ResourceBudget(limit: 1)
@@ -109,7 +109,6 @@ class ImmichAPIService: NSObject {
         isFavorite: Bool,
         serverURL: String,
         apiKey: String,
-        timezone: TimeZone? = nil,
         iCloudId: String? = nil,
         latitude: Double? = nil,
         longitude: Double? = nil,
@@ -138,50 +137,13 @@ class ImmichAPIService: NSObject {
             }
         }
         var ownsPreparedFile = true
-        let originalFileURL: URL
-        do {
-            originalFileURL = try await ResourceFileAccess.tempFile(for: resource)
-        } catch {
-            throw error
-        }
-
-        let fileURL: URL
-        do {
-            let rewriteTimezone = timezone ?? TimeZone.current
-            fileURL = try await Task.detached(priority: .utility) {
-                try ImageTimezoneMetadata.addingOffsetIfMissing(
-                    to: originalFileURL,
-                    filename: filename,
-                    mimeType: mimeType,
-                    timezone: rewriteTimezone,
-                    at: createdAt
-                )
-            }.value
-        } catch {
-            try? FileManager.default.removeItem(at: originalFileURL)
-            throw error
-        }
+        let fileURL = try await ResourceFileAccess.tempFile(for: resource)
         defer {
             if ownsPreparedFile {
-                try? FileManager.default.removeItem(at: originalFileURL)
-                if fileURL != originalFileURL {
-                    try? FileManager.default.removeItem(at: fileURL)
-                }
+                try? FileManager.default.removeItem(at: fileURL)
             }
         }
-        let sourceChecksum: String?
-        if fileURL != originalFileURL {
-            sourceChecksum = try await Task.detached(priority: .utility) {
-                try FileHasher.sha1Hex(ofFileAt: originalFileURL).hash
-            }.value
-        } else {
-            sourceChecksum = nil
-        }
         let boundary = UUID().uuidString
-
-        let dateFormatter = ISO8601DateFormatter()
-        dateFormatter.formatOptions = [.withInternetDateTime, .withTimeZone]
-        dateFormatter.timeZone = timezone ?? TimeZone.current
 
         let preambleData = Self.buildMultipartPreamble(
             boundary: boundary,
@@ -191,13 +153,12 @@ class ImmichAPIService: NSObject {
             createdAt: createdAt,
             modifiedAt: modifiedAt,
             isFavorite: isFavorite,
-            dateFormatter: dateFormatter,
             iCloudId: iCloudId,
             latitude: latitude,
             longitude: longitude,
-            sourceChecksum: sourceChecksum,
             adjustmentTime: adjustmentTime,
-            livePhotoVideoId: livePhotoVideoId
+            livePhotoVideoId: livePhotoVideoId,
+            sidecar: CaptureTimeSidecar.xmp(forImageAt: fileURL, mimeType: mimeType, createdAt: createdAt)
         )
         let epilogueData = "\r\n--\(boundary)--\r\n".data(using: .utf8)!
 
@@ -264,18 +225,15 @@ class ImmichAPIService: NSObject {
                 )
             }
             taskDelegate.cleanup = {
-                try? FileManager.default.removeItem(at: originalFileURL)
-                if fileURL != originalFileURL {
-                    try? FileManager.default.removeItem(at: fileURL)
-                }
+                try? FileManager.default.removeItem(at: fileURL)
             }
 
             delegateQueue.sync(flags: .barrier) {
                 self.uploadDelegates[taskId] = taskDelegate
             }
 
-            // Once a URLSession task owns the resource, keep both temporary
-            // files alive until didCompleteWithError (not merely bytes sent).
+            // Once a URLSession task owns the resource, keep the temporary
+            // file alive until didCompleteWithError (not merely bytes sent).
             // A body-stream replay can happen after the first stream is exhausted.
             ownsPreparedFile = false
             holdsPreparationSlot = false
@@ -295,15 +253,15 @@ class ImmichAPIService: NSObject {
         createdAt: Date,
         modifiedAt: Date,
         isFavorite: Bool,
-        dateFormatter: ISO8601DateFormatter,
         iCloudId: String?,
         latitude: Double?,
         longitude: Double?,
-        sourceChecksum: String?,
         adjustmentTime: Date?,
-        livePhotoVideoId: String?
+        livePhotoVideoId: String?,
+        sidecar: Data?
     ) -> Data {
         var body = Data()
+        let dateFormatter = ISO8601DateFormatter()
 
         func appendField(name: String, value: String) {
             let field = "--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n"
@@ -320,14 +278,13 @@ class ImmichAPIService: NSObject {
             appendField(name: "livePhotoVideoId", value: livePhotoVideoId)
         }
 
-        if iCloudId != nil || sourceChecksum != nil {
+        if let iCloudId {
             let metadata = MobileAppMetadata(
                 iCloudId: iCloudId,
                 createdAt: createdAt,
                 adjustmentTime: adjustmentTime,
                 latitude: latitude,
-                longitude: longitude,
-                sourceChecksum: sourceChecksum
+                longitude: longitude
             )
             let item = RemoteAssetMetadataItem(key: RemoteAssetMetadataItem.mobileAppKey, value: metadata)
             if let metadataJSON = try? JSONEncoder().encode([item]),
@@ -337,8 +294,18 @@ class ImmichAPIService: NSObject {
         }
 
         let sanitizedFilename = filename.replacingOccurrences(of: "\"", with: "_")
-        let fileHeader = "--\(boundary)\r\nContent-Disposition: form-data; name=\"assetData\"; filename=\"\(sanitizedFilename)\"\r\nContent-Type: \(mimeType)\r\n\r\n"
-        body.append(fileHeader.data(using: .utf8)!)
+
+        func appendFileHeader(name: String, filename: String, contentType: String) {
+            let header = "--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"; filename=\"\(filename)\"\r\nContent-Type: \(contentType)\r\n\r\n"
+            body.append(header.data(using: .utf8)!)
+        }
+
+        if let sidecar {
+            appendFileHeader(name: "sidecarData", filename: "\(sanitizedFilename).xmp", contentType: "application/xml")
+            body.append(sidecar)
+            body.append("\r\n".data(using: .utf8)!)
+        }
+        appendFileHeader(name: "assetData", filename: sanitizedFilename, contentType: mimeType)
 
         return body
     }
