@@ -155,7 +155,9 @@ private final class GridScrubberState: ObservableObject {
     /// Photo gone to by month. It counts until the grid moves or shows other photos.
     var monthTarget: (item: Int, displayCount: Int)?
     @Published var month = ""
-    var isDragging = false
+    /// Exists while the handle is dragged.
+    var passedPhotos: PassedPhotos?
+    var isDragging: Bool { passedPhotos != nil }
     @Published private(set) var isVisible = false
     private var hiding: DispatchWorkItem?
 
@@ -169,6 +171,28 @@ private final class GridScrubberState: ObservableObject {
         let hiding = DispatchWorkItem { [weak self] in self?.isVisible = false }
         self.hiding = hiding
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: hiding)
+    }
+}
+
+/// Reads the photos the grid flies past. The grid's own fetch would keep them all in
+/// memory, which is the whole library after dragging the scrubber for a while.
+private actor PassedPhotos {
+    private var library: PHFetchResult<PHAsset>?
+    /// PhotoKit loads 200 photos at a time.
+    private var loadedGroups = Set<Int>()
+
+    /// The capture date at `position` and the previews at `items`.
+    func read(_ timeline: LibraryTimeline, dateAt position: Int, previewsAt items: [Int]) -> (Date, [UIImage?]) {
+        if loadedGroups.count >= 100 {
+            library = nil
+            loadedGroups = []
+        }
+        let library = library ?? PhotoLibraryManager.temporaryLibraryFetch()
+        self.library = library
+        var groups = loadedGroups
+        defer { loadedGroups = groups }
+        let timeline = timeline.reading(from: library) { groups.insert($0 / 200) }
+        return (timeline.date(at: position), items.map { timeline.photo(at: $0).flatMap(ThumbnailCache.preview) })
     }
 }
 
@@ -210,7 +234,7 @@ private struct GridScrubber: View {
             .animation(.easeOut(duration: 0.2), value: state.isVisible)
         }
         .onChange(of: isDragging) { _, isDragging in
-            state.isDragging = isDragging
+            state.passedPhotos = isDragging ? PassedPhotos() : nil
             if isDragging {
                 state.show()
             } else {
@@ -634,8 +658,9 @@ private struct PhotoGridCollectionView<Cell: View>: UIViewRepresentable {
         private func updatePassedCells(in collectionView: UICollectionView) {
             guard !isUpdatingPassedCells else { return }
             isUpdatingPassedCells = true
+            let photos = parent.scrubber.passedPhotos ?? PassedPhotos()
             Task { @MainActor in
-                while await updateNextPassedCells(in: collectionView) {}
+                while await updateNextPassedCells(in: collectionView, from: photos) {}
                 isUpdatingPassedCells = false
                 parent.onCellHidden()
             }
@@ -643,7 +668,7 @@ private struct PhotoGridCollectionView<Cell: View>: UIViewRepresentable {
 
         /// Shows the date and the previews, and builds one row once the grid rests on
         /// it. False when no passed cell is left.
-        private func updateNextPassedCells(in collectionView: UICollectionView) async -> Bool {
+        private func updateNextPassedCells(in collectionView: UICollectionView, from photos: PassedPhotos) async -> Bool {
             let passed = passedCells(in: collectionView)
             let timeline = parent.timeline
             guard !passed.isEmpty, let first = collectionView.firstIndexPathOnScreen?.item,
@@ -653,9 +678,7 @@ private struct PhotoGridCollectionView<Cell: View>: UIViewRepresentable {
                 .prefix(PhotoGridMetrics.columnCount(forWidth: collectionView.bounds.width))
             let missing = passed.filter { $0.cell.previewItem != $0.item }.map(\.item)
             // Reading photos for the first time waits for the photo library's process.
-            let (date, previews) = await Task.detached(priority: .userInitiated) {
-                (timeline.date(at: first), missing.map { timeline.photo(at: $0).flatMap(ThumbnailCache.preview) })
-            }.value
+            let (date, previews) = await photos.read(timeline, dateAt: first, previewsAt: missing)
             parent.onDateRead(date)
 
             // When the grid has moved on, its cells show the photos it just passed.
@@ -2418,11 +2441,13 @@ struct PhotoGridView: View {
         refreshCurrentVisibleDate()
     }
 
-    /// PhotoKit loads about a hundred photos when the first of them is read, which
-    /// drops frames on the main thread.
+    /// PhotoKit loads 200 photos when the first of them is read, which drops frames
+    /// on the main thread. Those of a filter are spread over the library: reading
+    /// ahead would load 200 for each of them.
     private func readPhotos(around displayIndex: Int) {
         let timeline = timeline
-        guard displayIndex < timeline.count, displayIndex / 50 != lastReadGroup else { return }
+        guard currentFilter == .all, displayIndex < timeline.count,
+              displayIndex / 50 != lastReadGroup else { return }
         lastReadGroup = displayIndex / 50
         let positions = max(0, displayIndex - 150)..<min(timeline.count, displayIndex + 150)
         Task.detached(priority: .userInitiated) { positions.forEach { _ = timeline.date(at: $0) } }
@@ -2639,7 +2664,7 @@ struct PhotoGridView: View {
                 }
             } else {
                 ids.reserveCapacity(fetchResult.count / 4)
-                fetchResult.enumerateObjects { asset, _, stop in
+                PhotoLibraryManager.temporaryLibraryFetch().enumerateObjects { asset, _, stop in
                     if Task.isCancelled {
                         stop.pointee = true
                         return

@@ -16,9 +16,10 @@ struct LibraryTimeline {
     /// Capture date by position among the photos of this device.
     private let localDate: (Int) -> Date
     private var localPhoto: ((Int) -> PHAsset)?
+    private var library: (count: Int, indices: [Int]?)?
     /// Start of the next lookup, which is usually close by. Reading a date elsewhere
-    /// can load a hundred photos from the photo library.
-    private let lastLookup = OSAllocatedUnfairLock(initialState: (position: 0, serverCount: 0))
+    /// can load 200 photos from the photo library.
+    private var lastLookup = OSAllocatedUnfairLock(initialState: (position: 0, serverCount: 0))
 
     init(localCount: Int = 0) {
         self.init(localCount: localCount, serverAssets: []) { _ in .distantPast }
@@ -120,13 +121,33 @@ struct LibraryTimeline {
 }
 
 extension LibraryTimeline {
-    /// `indices` are the positions of the displayed photos in `photos`; nil displays all of them.
-    init(photos: PHFetchResult<PHAsset>, indices: [Int]? = nil, serverAssets: [RemoteAsset]) {
-        let photo = { photos.object(at: indices?[$0] ?? $0) }
+    /// `indices` are the positions of the displayed photos in `photos`; nil displays all
+    /// of them. `onRead` gets the position in `photos` of every photo that is read.
+    init(
+        photos: PHFetchResult<PHAsset>, indices: [Int]? = nil, serverAssets: [RemoteAsset],
+        onRead: ((Int) -> Void)? = nil
+    ) {
+        let photo = { (localIndex: Int) -> PHAsset in
+            let index = indices?[localIndex] ?? localIndex
+            onRead?(index)
+            return photos.object(at: index)
+        }
         self.init(localCount: indices?.count ?? photos.count, serverAssets: serverAssets) {
             photo($0).creationDate ?? .distantPast
         }
         localPhoto = photo
+        library = (photos.count, indices)
+    }
+
+    /// The same timeline with its photos read from another fetch of the library.
+    /// Positions differ when that one already has a change which is not shown yet.
+    func reading(from photos: PHFetchResult<PHAsset>, onRead: @escaping (Int) -> Void) -> LibraryTimeline {
+        guard let library, library.count == photos.count else { return self }
+        var timeline = LibraryTimeline(
+            photos: photos, indices: library.indices, serverAssets: serverAssets, onRead: onRead
+        )
+        timeline.lastLookup = lastLookup
+        return timeline
     }
 }
 
