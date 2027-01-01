@@ -48,6 +48,9 @@
 "settings.edit" = "Modifier";
 "settings.save" = "Enregistrer";
 "settings.cancel" = "Annuler";
+"settings.addressProblem" = "Cette adresse ne fonctionne pas";
+"settings.saveAnyway" = "Enregistrer quand même";
+"settings.keepEditing" = "Continuer la modification";
 "settings.internalNetworkSettings" = "Paramètres du réseau interne";
 "settings.wifiSSID" = "Nom du réseau WiFi";
 "settings.wifiSSID.placeholder" = "Ex. : MaisonWiFi";
@@ -64,9 +67,9 @@
 "settings.usingInternalNetwork" = "Réseau interne";
 "settings.usingExternalNetwork" = "Réseau externe";
 "settings.statistics" = "Statistiques";
-"settings.uploadedCount" = "Photos téléversées";
+"settings.photosOnDevice" = "Photos et vidéos sur cet appareil";
+"settings.backedUp" = "Sauvegardées sur le serveur";
 "settings.cachedHashCount" = "Hachages en cache";
-"settings.confirmedOnCloud" = "Confirmé dans le cloud";
 "settings.albumSync.section" = "Albums";
 "settings.albumSync.title" = "Synchroniser les albums Apple Photos";
 "settings.albumSync.description" = "Crée les albums correspondants dans Immich et ajoute les photos présentes sur le serveur. La synchronisation ajoute uniquement et ne supprime aucun album ni aucune photo Immich.";
@@ -138,7 +141,7 @@
 "photoGrid.filter.noAlbums" = "Aucun album disponible";
 "photoGrid.filter.active" = "Affichage de %d éléments";
 "photoGrid.filter.updating" = "Actualisation…";
-"photoGrid.selectAllNotUploaded" = "Tout sélectionner non téléversé";
+"photoGrid.selectAllNotUploaded" = "Non téléversées";
 "photoGrid.section.today" = "Aujourd'hui";
 "photoGrid.section.yesterday" = "Hier";
 
@@ -151,6 +154,7 @@
 "uploadProgress.empty.success" = "%d éléments téléversés avec succès";
 "uploadProgress.uploading" = "Téléversement en cours...";
 "uploadProgress.paused" = "En pause";
+"uploadProgress.keepOpen" = "Gardez YAIIU ouvert pendant le téléversement. Il se met en pause lorsque vous quittez l'app.";
 "uploadProgress.video" = "Vidéo";
 
 // MARK: - Upload Item Status
@@ -315,6 +319,7 @@
 "login.hidePassword" = "Masquer le mot de passe";
 "onboarding.step" = "Étape %d sur %d";
 "photoGrid.selectItems" = "Sélectionner";
+"photoGrid.goToDate" = "Aller à la date";
 "photoGrid.selectedCount" = "%d sélectionnés";
 "photoGrid.filter.button" = "Filtrer";
 "photoGrid.filter.clear" = "Effacer le filtre";
@@ -350,3 +355,6 @@
 "photoDetail.loading" = "Chargement";
 "photoDetail.loadFailed" = "Chargement impossible";
 "photoDetail.playLivePhoto" = "Lire la Live Photo";
+"photoDetail.save" = "Enregistrer sur cet appareil";
+"photoDetail.saved" = "Enregistrée sur cet appareil";
+"photoDetail.saveFailed" = "Enregistrement impossible";

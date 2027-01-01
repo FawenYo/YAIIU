@@ -3,6 +3,6 @@
   YAIIU
 */
 
-"NSPhotoLibraryUsageDescription" = "Access to photo library is required to select photos for upload to Immich server";
+"NSPhotoLibraryUsageDescription" = "Access to photo library is required to select photos for upload to Immich server and to save photos from it";
 "NSPhotoLibraryAddUsageDescription" = "Access to photo library is required to select photos for upload to Immich server";
 "CFBundleDisplayName" = "YAIIU";

@@ -409,6 +409,8 @@ class HashManager: ObservableObject {
     static let shared = HashManager()
     
     @Published var isProcessing: Bool = false
+    /// `isProcessing` without short runs and gaps, for the progress strip.
+    @Published private(set) var showsProcessing = false
     @Published var processingProgress: Double = 0.0
     @Published var totalAssetsToProcess: Int = 0
     @Published var processedAssetsCount: Int = 0
@@ -479,6 +481,12 @@ class HashManager: ObservableObject {
     private var bufferRunID: UUID?
     private var statusFlushTask: Task<Void, Never>?
 
+    private var uploadedIdentifiers: Set<String> = []
+    private var uploadedFlushTask: Task<Void, Never>?
+    /// Uploads already shown in `syncStatusCache` but not yet announced as a
+    /// change of its uploaded photos.
+    private var hasUnannouncedUploads = false
+
     @MainActor
     private lazy var statusRefresh = CoalescingRefresh<PhotoStatusTable>(
         load: { completion in
@@ -498,6 +506,7 @@ class HashManager: ObservableObject {
     )
     
     private init() {
+        PhotoGridProcessingStripPolicy.smoothed($isProcessing).assign(to: &$showsProcessing)
         loadCachedStatus()
         memoryWarningObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
@@ -579,17 +588,37 @@ class HashManager: ObservableObject {
     private func applyStatusSnapshot(_ statusMap: PhotoStatusTable) {
         hasLoadedSyncStatusCache = true
         isSyncStatusCacheReady = true
-        guard statusMap != syncStatusCache else {
+        guard statusMap != syncStatusCache || hasUnannouncedUploads else {
             bufferedStatuses.removeAll()
             return
         }
         replaceSyncStatusCache(statusMap)
     }
 
+    /// Shows a finished upload before the queue is done, at most twice a second.
+    /// Counts and filters follow with the next snapshot: recounting a large library
+    /// per photo is too slow.
+    @MainActor
+    func markUploaded(_ identifier: String) {
+        uploadedIdentifiers.insert(identifier)
+        guard uploadedFlushTask == nil else { return }
+        uploadedFlushTask = Task {
+            while !uploadedIdentifiers.isEmpty {
+                syncStatusCache.merge(Dictionary(uniqueKeysWithValues: uploadedIdentifiers.map { ($0, .uploaded) }))
+                uploadedIdentifiers.removeAll()
+                hasUnannouncedUploads = true
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            uploadedFlushTask = nil
+        }
+    }
+
     /// Wholesale replacements are authoritative: buffered per-asset statuses
     /// must not be merged on top of them.
     private func replaceSyncStatusCache(_ statusMap: PhotoStatusTable) {
         bufferedStatuses.removeAll()
+        uploadedIdentifiers.removeAll()
+        hasUnannouncedUploads = false
         syncStatusCache = statusMap
         countAffectingStatusGeneration &+= 1
     }

@@ -3,6 +3,6 @@
   YAIIU
 */
 
-"NSPhotoLibraryUsageDescription" = "Immichサーバーにアップロードする写真を選択するには、写真ライブラリへのアクセスが必要です";
+"NSPhotoLibraryUsageDescription" = "Immichサーバーにアップロードする写真を選択し、サーバーの写真を保存するには、写真ライブラリへのアクセスが必要です";
 "NSPhotoLibraryAddUsageDescription" = "Immichサーバーにアップロードする写真を選択するには、写真ライブラリへのアクセスが必要です";
 "CFBundleDisplayName" = "YAIIU";

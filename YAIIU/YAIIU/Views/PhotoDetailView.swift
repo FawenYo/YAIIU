@@ -789,6 +789,138 @@ private struct NeighborPage: View {
     }
 }
 
+// MARK: - Top Bar
+
+private struct TopBarButton: View {
+    let title: String
+    let symbol: String
+    var isBusy = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Group {
+                if isBusy {
+                    ProgressView()
+                } else {
+                    Image(systemName: symbol)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+            }
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .allowsHitTesting(!isBusy)
+        .floatingCapsule()
+        .accessibilityLabel(title)
+        .accessibilityValue(isBusy ? L10n.PhotoDetail.loading : "")
+    }
+}
+
+/// Uploads the open photo, or saves it to this device when only the server has it.
+private struct TransferButton: View {
+    let item: LibraryItem
+    let onSaved: (RemoteAsset, String) -> Void
+
+    @EnvironmentObject private var settingsManager: SettingsManager
+    @EnvironmentObject private var uploadManager: UploadManager
+    @ObservedObject private var hashManager = HashManager.shared
+    @ObservedObject private var saver = ServerPhotoSaver.shared
+    /// Uploaded or saved since the viewer was opened; these show a confirmation.
+    @State private var transferred: Set<String> = []
+    @State private var problemTitle = ""
+    @State private var problemMessage = ""
+    @State private var isShowingProblem = false
+
+    private var queuedItem: UploadItem? {
+        guard let identifier = item.localAsset?.localIdentifier else { return nil }
+        return uploadManager.uploadQueue.first { $0.localIdentifier == identifier }
+    }
+
+    var body: some View {
+        let queuedItem = queuedItem
+        ZStack {
+            switch item {
+            case .local(let asset): uploadButton(for: asset, queued: queuedItem)
+            case .server(let asset): saveButton(for: asset)
+            }
+        }
+        .onChange(of: queuedItem?.status) { _, status in
+            guard status == .failed, let queuedItem,
+                  transferred.remove(queuedItem.localIdentifier) != nil else { return }
+            showProblem(L10n.UploadProgress.failedCount(1), message: queuedItem.errorMessage ?? "")
+        }
+        .alert(problemTitle, isPresented: $isShowingProblem) {
+            Button(L10n.Import.alertOk, role: .cancel) { }
+        } message: {
+            Text(problemMessage)
+        }
+    }
+
+    private func showProblem(_ title: String, message: String) {
+        problemTitle = title
+        problemMessage = message
+        isShowingProblem = true
+    }
+
+    @ViewBuilder
+    private func uploadButton(for asset: PHAsset, queued: UploadItem?) -> some View {
+        let identifier = asset.localIdentifier
+        let status = hashManager.syncStatusCache[identifier] ?? .pending
+        let isRunning = uploadManager.isUploading && queued != nil && queued?.status != .failed
+        if status != .uploaded, isRunning || status == .notUploaded || status == .error {
+            TopBarButton(
+                title: L10n.PhotoGrid.confirmUpload, symbol: PhotoSyncStatus.notUploaded.symbolName, isBusy: isRunning
+            ) {
+                transferred.insert(identifier)
+                if queued == nil {
+                    uploadManager.uploadAssets([asset])
+                } else {
+                    // Also continues a paused queue.
+                    uploadManager.retryFailedItems()
+                }
+            }
+        } else if transferred.contains(identifier) {
+            confirmation(L10n.SyncStatus.uploaded)
+        }
+    }
+
+    @ViewBuilder
+    private func saveButton(for asset: RemoteAsset) -> some View {
+        if transferred.contains(asset.serverId) {
+            confirmation(L10n.PhotoDetail.saved)
+        } else {
+            TopBarButton(
+                title: L10n.PhotoDetail.save, symbol: RemoteAsset.symbolName,
+                isBusy: saver.running.contains(asset.id)
+            ) {
+                save(asset)
+            }
+        }
+    }
+
+    private func confirmation(_ title: String) -> some View {
+        TopBarButton(title: title, symbol: PhotoSyncStatus.uploaded.symbolName) { }
+            .allowsHitTesting(false)
+            .accessibilityRemoveTraits([.isButton, .isSelected])
+    }
+
+    private func save(_ asset: RemoteAsset) {
+        Task {
+            do {
+                let identifier = try await saver.save(asset, connection: settingsManager.remoteConnection)
+                transferred.formUnion([asset.serverId, identifier])
+                onSaved(asset, identifier)
+            } catch {
+                logError("Server photo could not be saved: \(error)", category: .app)
+                showProblem(L10n.PhotoDetail.saveFailed, message: UserFacingError.message(for: error, context: .upload))
+            }
+        }
+    }
+}
+
 // MARK: - PhotoDetailView
 struct PhotoDetailView: View {
     @EnvironmentObject private var settingsManager: SettingsManager
@@ -869,6 +1001,8 @@ struct PhotoDetailView: View {
     @State private var cloudNeighbors: [Int: LibraryItem] = [:]
     @State private var isPaging = false
     @State private var currentDragMode: DragMode = .none
+    /// Local identifiers of server photos saved since the viewer was opened.
+    @State private var savedCopies: [UUID: String] = [:]
     
     private struct NeighborPreview {
         let itemId: String
@@ -1121,7 +1255,15 @@ struct PhotoDetailView: View {
         let position: Int?
         switch currentItem {
         case .server(let asset):
-            position = timeline.position(of: .server(asset))
+            if let (copy, index) = savedCopy(of: asset) {
+                // The same picture, so what is on screen or playing stays.
+                self.currentItem = .local(copy)
+                currentContentRevision = ThumbnailCache.shared.contentRevision(for: copy.localIdentifier)
+                position = timeline.position(of: .local(index))
+                if preview.phase == .failed { loadImage(for: .local(copy)) }
+            } else {
+                position = timeline.position(of: .server(asset))
+            }
         case .local(let asset):
             // A photo that left the library is handled with the identifier snapshot.
             guard let index = photoLibraryManager.fetchResult?.index(of: asset), index != NSNotFound else { return }
@@ -1138,6 +1280,14 @@ struct PhotoDetailView: View {
         } else {
             loadNeighborPreviews()
         }
+    }
+
+    /// The local photo a server photo was saved as, once the library lists it.
+    private func savedCopy(of asset: RemoteAsset) -> (PHAsset, Int)? {
+        guard let identifier = savedCopies[asset.id],
+              let copy = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).firstObject,
+              let index = photoLibraryManager.fetchResult?.index(of: copy), index != NSNotFound else { return nil }
+        return (copy, index)
     }
 
     /// The previous image stays up until the edited one is ready.
@@ -1601,15 +1751,21 @@ struct PhotoDetailView: View {
         VStack {
             // Leading edge: a portrait video has its own controls on the trailing edge.
             HStack(spacing: 10) {
-                topBarButton(L10n.PhotoDetail.close, symbol: "xmark", action: dismissViewer)
-                topBarButton(L10n.PhotoDetail.info, symbol: "info") {
+                TopBarButton(title: L10n.PhotoDetail.close, symbol: "xmark", action: dismissViewer)
+                TopBarButton(title: L10n.PhotoDetail.info, symbol: "info") {
                     withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
                         infoPanelProgress = isInfoPanelVisible ? 0 : 1
                     }
                 }
+                if let currentItem {
+                    TransferButton(item: currentItem) { asset, identifier in
+                        savedCopies[asset.id] = identifier
+                        followTimeline()
+                    }
+                }
                 Spacer()
                 if currentAsset?.playbackStyle == .livePhoto {
-                    topBarButton(L10n.PhotoDetail.playLivePhoto, symbol: "livephoto", action: playLivePhoto)
+                    TopBarButton(title: L10n.PhotoDetail.playLivePhoto, symbol: "livephoto", action: playLivePhoto)
                 }
             }
             .padding(.horizontal, 16)
@@ -1621,19 +1777,6 @@ struct PhotoDetailView: View {
         .allowsHitTesting(isChromeVisible)
     }
 
-    private func topBarButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .floatingCapsule()
-        .accessibilityLabel(title)
-    }
-    
     // MARK: - Info Panel
     
     private var cardBackground: Color {

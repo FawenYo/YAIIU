@@ -104,6 +104,8 @@
 		RL0000090000000000000001 /* LibraryTimelineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = RL0000090000000000000002 /* LibraryTimelineTests.swift */; };
 		RL0000010000000000000001 /* RemoteAsset.swift in Sources */ = {isa = PBXBuildFile; fileRef = RL0000010000000000000002 /* RemoteAsset.swift */; };
 		RL0000030000000000000001 /* RemoteImageLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = RL0000030000000000000002 /* RemoteImageLoader.swift */; };
+		VA0000010000000000000001 /* ServerPhotoSaver.swift in Sources */ = {isa = PBXBuildFile; fileRef = VA0000010000000000000002 /* ServerPhotoSaver.swift */; };
+		VA0000020000000000000001 /* ContinuedUploadTask.swift in Sources */ = {isa = PBXBuildFile; fileRef = VA0000020000000000000002 /* ContinuedUploadTask.swift */; };
 		RL0000070000000000000001 /* RemoteImageLoaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = RL0000070000000000000002 /* RemoteImageLoaderTests.swift */; };
 		ML0000020000000000000001 /* PhotoPreviewStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ML0000020000000000000002 /* PhotoPreviewStateTests.swift */; };
 		A70000020000000000000001 /* AdvancedSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A70000020000000000000002 /* AdvancedSettingsView.swift */; };
@@ -252,6 +254,8 @@
 		RL0000090000000000000002 /* LibraryTimelineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryTimelineTests.swift; sourceTree = "<group>"; };
 		RL0000010000000000000002 /* RemoteAsset.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteAsset.swift; sourceTree = "<group>"; };
 		RL0000030000000000000002 /* RemoteImageLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteImageLoader.swift; sourceTree = "<group>"; };
+		VA0000010000000000000002 /* ServerPhotoSaver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerPhotoSaver.swift; sourceTree = "<group>"; };
+		VA0000020000000000000002 /* ContinuedUploadTask.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContinuedUploadTask.swift; sourceTree = "<group>"; };
 		RL0000070000000000000002 /* RemoteImageLoaderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteImageLoaderTests.swift; sourceTree = "<group>"; };
 		ML0000020000000000000002 /* PhotoPreviewStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoPreviewStateTests.swift; sourceTree = "<group>"; };
 		A70000020000000000000002 /* AdvancedSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdvancedSettingsView.swift; sourceTree = "<group>"; };
@@ -368,6 +372,8 @@
 				BC4F08F12F04C74C009E5C3E /* ServerAssetSyncService.swift */,
 				BC4F08F32F04C75D009E5C3E /* FavoriteSyncService.swift */,
 				RL0000030000000000000002 /* RemoteImageLoader.swift */,
+				VA0000010000000000000002 /* ServerPhotoSaver.swift */,
+				VA0000020000000000000002 /* ContinuedUploadTask.swift */,
 				AS0000020000000000000001 /* AlbumSyncService.swift */,
 				LP0000020000000000000001 /* LivePhotoLinkService.swift */,
 				CI0000020000000000000001 /* CloudIdSyncService.swift */,
@@ -724,6 +730,8 @@
 				RL0000080000000000000001 /* LibraryTimeline.swift in Sources */,
 				RL0000010000000000000001 /* RemoteAsset.swift in Sources */,
 				RL0000030000000000000001 /* RemoteImageLoader.swift in Sources */,
+				VA0000010000000000000001 /* ServerPhotoSaver.swift in Sources */,
+				VA0000020000000000000001 /* ContinuedUploadTask.swift in Sources */,
 				BI0000010000000000000001 /* BuildInfo.swift in Sources */,
 				CI0000010000000000000001 /* CloudIdSyncService.swift in Sources */,
 				BJ0000010000000000000001 /* BackgroundJournalCatchUp.swift in Sources */,

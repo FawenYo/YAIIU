@@ -48,6 +48,9 @@
 "settings.edit" = "편집";
 "settings.save" = "저장";
 "settings.cancel" = "취소";
+"settings.addressProblem" = "이 주소를 사용할 수 없음";
+"settings.saveAnyway" = "그래도 저장";
+"settings.keepEditing" = "계속 편집";
 "settings.internalNetworkSettings" = "내부 네트워크 설정";
 "settings.wifiSSID" = "WiFi 네트워크 이름";
 "settings.wifiSSID.placeholder" = "예: HomeWiFi";
@@ -64,9 +67,9 @@
 "settings.usingInternalNetwork" = "내부 네트워크";
 "settings.usingExternalNetwork" = "외부 네트워크";
 "settings.statistics" = "통계";
-"settings.uploadedCount" = "업로드된 사진";
+"settings.photosOnDevice" = "이 기기의 사진과 비디오";
+"settings.backedUp" = "서버에 백업됨";
 "settings.cachedHashCount" = "캐시된 해시 수";
-"settings.confirmedOnCloud" = "클라우드에서 확인됨";
 "settings.albumSync.section" = "앨범";
 "settings.albumSync.title" = "Apple Photos 앨범 동기화";
 "settings.albumSync.description" = "일치하는 Immich 앨범을 만들고 서버에 있는 사진을 추가합니다. 동기화는 추가만 하며 Immich 앨범이나 사진을 삭제하지 않습니다.";
@@ -151,6 +154,7 @@
 "uploadProgress.empty.success" = "%d개 항목 업로드 완료";
 "uploadProgress.uploading" = "업로드 중...";
 "uploadProgress.paused" = "일시 정지됨";
+"uploadProgress.keepOpen" = "업로드하는 동안 YAIIU를 열어 두세요. 앱을 나가면 업로드가 일시 정지됩니다.";
 "uploadProgress.video" = "동영상";
 
 // MARK: - Upload Item Status
@@ -315,6 +319,7 @@
 "login.hidePassword" = "비밀번호 숨기기";
 "onboarding.step" = "%d단계/총 %d단계";
 "photoGrid.selectItems" = "항목 선택";
+"photoGrid.goToDate" = "날짜로 이동";
 "photoGrid.selectedCount" = "%d개 선택됨";
 "photoGrid.filter.button" = "필터";
 "photoGrid.filter.clear" = "필터 지우기";
@@ -350,3 +355,6 @@
 "photoDetail.loading" = "불러오는 중";
 "photoDetail.loadFailed" = "불러올 수 없음";
 "photoDetail.playLivePhoto" = "Live Photo 재생";
+"photoDetail.save" = "이 기기에 저장";
+"photoDetail.saved" = "이 기기에 저장됨";
+"photoDetail.saveFailed" = "저장할 수 없음";

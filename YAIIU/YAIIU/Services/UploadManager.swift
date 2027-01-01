@@ -15,6 +15,10 @@ enum UploadStatus: String {
     var description: String {
         return rawValue
     }
+
+    var isActive: Bool {
+        self == .preparing || self == .uploading || self == .processing
+    }
 }
 
 @MainActor
@@ -179,6 +183,10 @@ private final class UploadTransferPermit: @unchecked Sendable {
 class UploadManager: ObservableObject {
     @Published var uploadQueue: [UploadItem] = []
     @Published var isUploading: Bool = false
+    /// The running upload stops when the user leaves the app.
+    @Published private(set) var stopsInBackground = false
+    /// Changes when uploaded photos should be compared with the server's list again.
+    @Published private(set) var finishedRuns = 0
     @Published var uploadedCount: Int = 0
     
     private let photoLibraryManager = PhotoLibraryManager.shared
@@ -207,9 +215,26 @@ class UploadManager: ObservableObject {
     var overallProgress: Double {
         guard totalCount > 0 else { return 0 }
         let completed = Double(completedCount)
-        let uploadingItems = uploadQueue.filter { $0.status == .uploading || $0.status == .preparing }
+        let uploadingItems = uploadQueue.filter { $0.status.isActive }
         let uploadingProgress = uploadingItems.reduce(0.0) { $0 + $1.progress } / Double(max(1, totalCount))
         return (completed / Double(totalCount)) + uploadingProgress
+    }
+
+    /// The queue as listed: what needs attention, what is running, what waits, what is done.
+    var listedItems: [UploadItem] {
+        var failed: [UploadItem] = []
+        var active: [UploadItem] = []
+        var pending: [UploadItem] = []
+        var completed: [UploadItem] = []
+        for item in uploadQueue {
+            switch item.status {
+            case .failed: failed.append(item)
+            case .preparing, .uploading, .processing: active.append(item)
+            case .pending: pending.append(item)
+            case .completed: completed.append(item)
+            }
+        }
+        return failed + active + pending + completed
     }
     
     init() {
@@ -331,6 +356,16 @@ class UploadManager: ObservableObject {
         }
         
         logInfo("Starting upload process", category: .upload)
+        startRun()
+        if #available(iOS 26.0, *) {
+            stopsInBackground = false
+            ContinuedUploadTask.shared.begin(for: self) { [weak self] in self?.stopsInBackground = true }
+        } else {
+            stopsInBackground = true
+        }
+    }
+
+    private func startRun() {
         isUploading = true
         isPaused = false
         setIdleTimerDisabled(true)
@@ -349,8 +384,17 @@ class UploadManager: ObservableObject {
     func pauseUpload() {
         logInfo("Upload paused", category: .upload)
         isPaused = true
+        endUpload(success: false)
+        // Requests on their way can keep the run itself going for a long time.
+        finishedRuns &+= 1
+    }
+
+    private func endUpload(success: Bool) {
         isUploading = false
         setIdleTimerDisabled(false)
+        if #available(iOS 26.0, *) {
+            ContinuedUploadTask.shared.finish(success: success)
+        }
     }
     
     func resumeUpload() {
@@ -372,10 +416,8 @@ class UploadManager: ObservableObject {
         
         guard !serverURL.isEmpty && !apiKey.isEmpty else {
             logWarning("Cannot process upload queue: server URL or API key is empty", category: .upload)
-            await MainActor.run {
-                isUploading = false
-                setIdleTimerDisabled(false)
-            }
+            endUpload(success: false)
+            finishedRuns &+= 1
             return
         }
         
@@ -472,40 +514,46 @@ class UploadManager: ObservableObject {
                 self?.uploadedCount = count
             }
             Task {
-                guard !settingsManager.activeServerURL.isEmpty, !settingsManager.apiKey.isEmpty else { return }
-                let serverSyncSucceeded = await withCheckedContinuation { continuation in
-                    ServerAssetSyncService.shared.syncServerAssets(
-                        serverURL: settingsManager.activeServerURL,
-                        apiKey: settingsManager.apiKey
-                    ) { result in
-                        let succeeded: Bool
-                        if case .success = result {
-                            succeeded = true
-                        } else {
-                            succeeded = false
-                        }
-                        continuation.resume(returning: succeeded)
-                    }
-                }
+                let serverSyncSucceeded = await syncServerAssets(settingsManager)
+                finishedRuns &+= 1
                 guard serverSyncSucceeded else { return }
                 await AlbumSyncService.shared.syncIfEnabled()
             }
+        } else {
+            finishedRuns &+= 1
         }
         
         await MainActor.run {
             uploadQueue.removeAll { $0.status == .completed }
-            guard run == currentRun else { return }
-            isUploading = false
-            setIdleTimerDisabled(false)
+            // A paused upload has already ended.
+            guard run == currentRun, !isPaused else { return }
             // Preparations finishing while this run was active appended items
             // outside its snapshot; pick them up instead of leaving them pending.
-            if !isPaused && uploadQueue.contains(where: { $0.status == .pending }) {
+            if uploadQueue.contains(where: { $0.status == .pending }) {
                 logInfo("Queue received new items during upload; restarting processing", category: .upload)
-                startUpload()
+                startRun()
+            } else {
+                endUpload(success: failedCount == 0)
             }
         }
     }
     
+    private func syncServerAssets(_ settingsManager: SettingsManager) async -> Bool {
+        guard !settingsManager.activeServerURL.isEmpty, !settingsManager.apiKey.isEmpty else { return false }
+        return await withCheckedContinuation { continuation in
+            ServerAssetSyncService.shared.syncServerAssets(
+                serverURL: settingsManager.activeServerURL,
+                apiKey: settingsManager.apiKey
+            ) { result in
+                if case .success = result {
+                    continuation.resume(returning: true)
+                } else {
+                    continuation.resume(returning: false)
+                }
+            }
+        }
+    }
+
     private func uploadItem(
         _ item: UploadItem,
         serverURL: String,
@@ -561,6 +609,7 @@ class UploadManager: ObservableObject {
             let responseTracker = ResponseTracker(totalCount: totalResources) { [weak item] in
                 Task { @MainActor in
                     item?.status = .completed
+                    HashManager.shared.markUploaded(localIdentifier)
                     // The queue must observe .completed before its worker exits;
                     // otherwise the final cleanup can race this UI update.
                     continuation.resume()
@@ -726,8 +775,7 @@ class UploadManager: ObservableObject {
     func clearAllItems() {
         logInfo("Clearing all upload items", category: .upload)
         uploadTask?.cancel()
-        isUploading = false
-        setIdleTimerDisabled(false)
+        endUpload(success: false)
         uploadQueue.removeAll()
     }
     

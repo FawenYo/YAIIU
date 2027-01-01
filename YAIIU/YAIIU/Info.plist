@@ -7,6 +7,7 @@
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>com.fawenyo.yaiiu.journal-catch-up</string>
+		<string>com.fawenyo.yaiiu.upload</string>
 	</array>
 	<key>UIBackgroundModes</key>
 	<array>
@@ -18,7 +19,7 @@
 		<string>zh-Hant</string>
 	</array>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Access to photo library is required to select photos for upload to Immich server</string>
+	<string>Access to photo library is required to select photos for upload to Immich server and to save photos from it</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Access to photo library is required to select photos for upload to Immich server</string>
 	<key>NSLocationWhenInUseUsageDescription</key>

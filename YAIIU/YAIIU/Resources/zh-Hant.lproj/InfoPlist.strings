@@ -3,6 +3,6 @@
   YAIIU
 */
 
-"NSPhotoLibraryUsageDescription" = "需要存取您的照片庫以選擇照片上傳到 Immich 伺服器";
+"NSPhotoLibraryUsageDescription" = "需要存取您的照片庫以選擇照片上傳到 Immich 伺服器，並儲存伺服器上的照片";
 "NSPhotoLibraryAddUsageDescription" = "需要存取您的照片庫以選擇照片上傳到 Immich 伺服器";
 "CFBundleDisplayName" = "YAIIU";

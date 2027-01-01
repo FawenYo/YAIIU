@@ -48,6 +48,9 @@
 "settings.edit" = "编辑";
 "settings.save" = "保存";
 "settings.cancel" = "取消";
+"settings.addressProblem" = "此网址无法使用";
+"settings.saveAnyway" = "仍要保存";
+"settings.keepEditing" = "继续编辑";
 "settings.internalNetworkSettings" = "内网设置";
 "settings.wifiSSID" = "WiFi 网络名称";
 "settings.wifiSSID.placeholder" = "例如: HomeWiFi";
@@ -64,9 +67,9 @@
 "settings.usingInternalNetwork" = "内网";
 "settings.usingExternalNetwork" = "外网";
 "settings.statistics" = "统计信息";
-"settings.uploadedCount" = "已上传照片数";
+"settings.photosOnDevice" = "此设备上的照片和视频";
+"settings.backedUp" = "已备份到服务器";
 "settings.cachedHashCount" = "已缓存哈希数";
-"settings.confirmedOnCloud" = "已确认在云端";
 "settings.albumSync.section" = "相册";
 "settings.albumSync.title" = "同步 Apple Photos 相册";
 "settings.albumSync.description" = "在 Immich 创建对应相册，并在照片已存在于服务器后加入相册。同步只会新增，不会移除 Immich 相册或照片。";
@@ -151,6 +154,7 @@
 "uploadProgress.empty.success" = "已成功上传 %d 个项目";
 "uploadProgress.uploading" = "上传中...";
 "uploadProgress.paused" = "已暂停";
+"uploadProgress.keepOpen" = "上传期间请保持 YAIIU 打开，离开后会暂停上传。";
 "uploadProgress.video" = "视频";
 
 // MARK: - Upload Item Status
@@ -315,6 +319,7 @@
 "login.hidePassword" = "隐藏密码";
 "onboarding.step" = "第 %d 步，共 %d 步";
 "photoGrid.selectItems" = "选择项目";
+"photoGrid.goToDate" = "前往日期";
 "photoGrid.selectedCount" = "已选择 %d 个";
 "photoGrid.filter.button" = "筛选";
 "photoGrid.filter.clear" = "清除筛选";
@@ -350,3 +355,6 @@
 "photoDetail.loading" = "正在载入";
 "photoDetail.loadFailed" = "无法载入";
 "photoDetail.playLivePhoto" = "播放实况照片";
+"photoDetail.save" = "保存到此设备";
+"photoDetail.saved" = "已保存到此设备";
+"photoDetail.saveFailed" = "无法保存";

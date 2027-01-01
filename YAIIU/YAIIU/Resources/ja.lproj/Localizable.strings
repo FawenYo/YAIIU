@@ -48,6 +48,9 @@
 "settings.edit" = "編集";
 "settings.save" = "保存";
 "settings.cancel" = "キャンセル";
+"settings.addressProblem" = "このアドレスは使用できません";
+"settings.saveAnyway" = "このまま保存";
+"settings.keepEditing" = "編集を続ける";
 "settings.internalNetworkSettings" = "内部ネットワーク設定";
 "settings.wifiSSID" = "WiFiネットワーク名";
 "settings.wifiSSID.placeholder" = "例: HomeWiFi";
@@ -64,9 +67,9 @@
 "settings.usingInternalNetwork" = "内部ネットワーク";
 "settings.usingExternalNetwork" = "外部ネットワーク";
 "settings.statistics" = "統計";
-"settings.uploadedCount" = "アップロード済み写真";
+"settings.photosOnDevice" = "このデバイスの写真とビデオ";
+"settings.backedUp" = "サーバーにバックアップ済み";
 "settings.cachedHashCount" = "キャッシュ済みハッシュ数";
-"settings.confirmedOnCloud" = "クラウドで確認済み";
 "settings.albumSync.section" = "アルバム";
 "settings.albumSync.title" = "Apple Photos のアルバムを同期";
 "settings.albumSync.description" = "対応する Immich アルバムを作成し、サーバー上にある写真を追加します。同期は追加のみで、Immich のアルバムや写真は削除しません。";
@@ -138,7 +141,7 @@
 "photoGrid.filter.noAlbums" = "利用できるアルバムがありません";
 "photoGrid.filter.active" = "%d件を表示";
 "photoGrid.filter.updating" = "更新中…";
-"photoGrid.selectAllNotUploaded" = "未アップロードを全選択";
+"photoGrid.selectAllNotUploaded" = "未アップロード分";
 "photoGrid.section.today" = "今日";
 "photoGrid.section.yesterday" = "昨日";
 
@@ -151,6 +154,7 @@
 "uploadProgress.empty.success" = "%d件のアップロードが完了しました";
 "uploadProgress.uploading" = "アップロード中...";
 "uploadProgress.paused" = "一時停止中";
+"uploadProgress.keepOpen" = "アップロード中はYAIIUを開いたままにしてください。アプリを離れると一時停止します。";
 "uploadProgress.video" = "動画";
 
 // MARK: - Upload Item Status
@@ -315,6 +319,7 @@
 "login.hidePassword" = "パスワードを隠す";
 "onboarding.step" = "ステップ%d/%d";
 "photoGrid.selectItems" = "項目を選択";
+"photoGrid.goToDate" = "日付へ移動";
 "photoGrid.selectedCount" = "%d件選択中";
 "photoGrid.filter.button" = "フィルタ";
 "photoGrid.filter.clear" = "フィルタを解除";
@@ -350,3 +355,6 @@
 "photoDetail.loading" = "読み込み中";
 "photoDetail.loadFailed" = "読み込めませんでした";
 "photoDetail.playLivePhoto" = "Live Photosを再生";
+"photoDetail.save" = "このデバイスに保存";
+"photoDetail.saved" = "このデバイスに保存しました";
+"photoDetail.saveFailed" = "保存できませんでした";

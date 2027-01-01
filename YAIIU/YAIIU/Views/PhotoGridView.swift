@@ -92,24 +92,18 @@ enum PhotoGridProcessingStage: Equatable {
 /// Keeps the compact processing strip from flashing for reconciliations that
 /// finish without work (e.g. iCloud thumbnail downloads reported as updates).
 enum PhotoGridProcessingStripPolicy {
-    struct Transition: Equatable {
-        let revealed: Bool
-        let after: Duration
-    }
-
-    static let revealDelay: Duration = .milliseconds(800)
+    static let revealDelay: DispatchQueue.SchedulerTimeType.Stride = .milliseconds(800)
     // Bridges the short idle gap between back-to-back runs of genuine work.
-    static let hideDelay: Duration = .milliseconds(400)
+    static let hideDelay: DispatchQueue.SchedulerTimeType.Stride = .milliseconds(400)
 
-    static func transition(isProcessing: Bool, isRevealed: Bool) -> Transition? {
-        switch (isProcessing, isRevealed) {
-        case (true, false):
-            return Transition(revealed: true, after: revealDelay)
-        case (false, true):
-            return Transition(revealed: false, after: hideDelay)
-        default:
-            return nil
-        }
+    /// Follows `isProcessing` once a change has lasted. Timed outside of SwiftUI,
+    /// which drops changes that repeat within one frame: the strip then stayed.
+    static func smoothed(_ isProcessing: some Publisher<Bool, Never>) -> some Publisher<Bool, Never> {
+        isProcessing
+            .removeDuplicates()
+            .map { Just($0).delay(for: $0 ? revealDelay : hideDelay, scheduler: DispatchQueue.main) }
+            .switchToLatest()
+            .removeDuplicates()
     }
 
     static func isVisible(isRevealed: Bool, baselineInProgress: Bool) -> Bool {
@@ -133,19 +127,96 @@ private struct ReplayProgressText: View {
 private final class GridTitleState: ObservableObject {
     @Published var visibleDate = ""
     @Published var isScrolledPastTop = false
+    /// Display position last gone to by date.
+    var jumpTarget: Int?
 }
 
 private struct GridTitle: View {
     @ObservedObject var state: GridTitleState
     /// Replaces the date while selecting.
     let selectionTitle: String?
+    /// Nil when there is no date to go to.
+    let onChooseDate: (() -> Void)?
 
     var body: some View {
+        if selectionTitle == nil, let onChooseDate {
+            Button(action: onChooseDate) {
+                HStack(spacing: 4) {
+                    title
+                    Image(systemName: "chevron.down")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(L10n.PhotoGrid.goToDate)
+        } else {
+            title
+        }
+    }
+
+    private var title: some View {
         Text(selectionTitle ?? (state.isScrolledPastTop && !state.visibleDate.isEmpty
             ? state.visibleDate : L10n.PhotoGrid.title))
             .font(.headline)
             .lineLimit(1)
             .accessibilityAddTraits(.isHeader)
+    }
+}
+
+// MARK: - Go to Date
+
+/// Wheels for a year and month, which SwiftUI's DatePicker cannot show.
+private struct MonthWheels: UIViewRepresentable {
+    @Binding var date: Date
+    let range: ClosedRange<Date>
+
+    func makeUIView(context: Context) -> UIDatePicker {
+        let picker = UIDatePicker()
+        picker.preferredDatePickerStyle = .wheels
+        if #available(iOS 17.4, *) {
+            picker.datePickerMode = .yearAndMonth
+        } else {
+            picker.datePickerMode = .date
+        }
+        picker.locale = LanguageManager.shared.locale
+        picker.minimumDate = range.lowerBound
+        picker.maximumDate = range.upperBound
+        picker.date = date
+        picker.addAction(UIAction { [weak picker] _ in
+            if let picker { date = picker.date }
+        }, for: .valueChanged)
+        return picker
+    }
+
+    func updateUIView(_ picker: UIDatePicker, context: Context) {}
+}
+
+/// Scrolls the grid behind it while the wheels turn.
+private struct GoToDatePicker: View {
+    @State var date: Date
+    let range: ClosedRange<Date>
+    let onChange: (Date) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            MonthWheels(date: $date, range: range)
+                .onChange(of: date) { _, date in onChange(date) }
+                .navigationTitle(L10n.PhotoGrid.goToDate)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(L10n.Import.done) { dismiss() }
+                    }
+                }
+        }
+        .frame(minWidth: 320, minHeight: 300)
+        .presentationDetents([.height(320)])
+        .presentationBackgroundInteraction(.enabled)
     }
 }
 
@@ -336,9 +407,21 @@ private final class SquareGridLayout: UICollectionViewFlowLayout {
     }
 }
 
+private extension UICollectionView {
+    /// Taken from the layout: iPad keeps the cell with keyboard focus among the
+    /// visible ones even after it was scrolled away.
+    var firstIndexPathOnScreen: IndexPath? {
+        // Higher than the gap between two rows.
+        let top = CGRect(x: bounds.minX, y: bounds.minY + adjustedContentInset.top, width: bounds.width, height: 4)
+        return collectionViewLayout.layoutAttributesForElements(in: top)?.map(\.indexPath).min()
+    }
+}
+
 /// Tells the viewer where a photo's grid cell is on screen.
 final class GridCellLocator {
     fileprivate weak var collectionView: UICollectionView?
+
+    var firstVisibleItem: Int? { collectionView?.firstIndexPathOnScreen?.item }
 
     /// Scrolls the covered grid to a photo reached by swiping. Called only when the
     /// grid is about to show, because doing it for every page dropped frames.
@@ -350,6 +433,12 @@ final class GridCellLocator {
               !visibleArea.contains(center) else { return }
         collectionView.scrollToItem(at: indexPath, at: .centeredVertically, animated: false)
         collectionView.layoutIfNeeded()
+    }
+
+    /// Scrolls the row of a photo to the top of the grid.
+    func scrollToTop(item: Int) {
+        guard let collectionView, item >= 0, item < collectionView.numberOfItems(inSection: 0) else { return }
+        collectionView.scrollToItem(at: IndexPath(item: item, section: 0), at: .top, animated: false)
     }
 
     /// Cell frame in window coordinates, or nil when it is scrolled out of view.
@@ -372,6 +461,7 @@ private struct PhotoGridCollectionView<Cell: View>: UIViewRepresentable {
     let spacing: CGFloat
     let horizontalPadding: CGFloat
     let cell: (Int) -> Cell
+    let onCellHidden: () -> Void
     let onScrolledPastTopChanged: (Bool) -> Void
     let onRefresh: () async -> Void
     let onDragBegan: (Int) -> Void
@@ -457,7 +547,7 @@ private struct PhotoGridCollectionView<Cell: View>: UIViewRepresentable {
         func reload(_ collectionView: UICollectionView, replacing previous: LibraryTimeline) {
             let layout = collectionView.collectionViewLayout
             guard isScrolledPastTop, previous.localCount == parent.timeline.localCount,
-                  let first = collectionView.indexPathsForVisibleItems.min(), first.item < previous.count,
+                  let first = collectionView.firstIndexPathOnScreen, first.item < previous.count,
                   let oldFrame = layout.layoutAttributesForItem(at: first)?.frame,
                   let position = parent.timeline.position(of: previous[first.item]) else {
                 collectionView.reloadData()
@@ -498,6 +588,11 @@ private struct PhotoGridCollectionView<Cell: View>: UIViewRepresentable {
             // Cell prefetching can configure a cell before a later update changed its inputs.
             guard let cell = cell as? PhotoGridCell, cell.configuredVersion != inputsVersion else { return }
             configure(cell, item: indexPath.item)
+        }
+
+        func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+            // A reload hides cells during a SwiftUI update, which must not publish changes.
+            DispatchQueue.main.async { [weak self] in self?.parent.onCellHidden() }
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -555,6 +650,11 @@ struct PhotoGridView: View {
     /// At most 25 PhotoKit assets from the filtered display window.
     @State private var lastPrefetchedFilteredAssets: [PHAsset] = []
     @State private var isSyncing = false
+    /// Why the server could not be reached; nil after a successful sync.
+    @State private var syncProblem: String?
+    /// iOS cuts the connections of a suspended app, which says nothing about the server.
+    @State private var wasSuspendedWhileSyncing = false
+    @State private var isChoosingDate = false
     @State private var currentFilter: PhotoFilterOption = .all
     @State private var selectedAlbum: PhotoAlbumOption?
     @State private var albumChoices: [PhotoAlbumOption] = []
@@ -562,7 +662,6 @@ struct PhotoGridView: View {
     @State private var isAlbumPickerPresented = false
     @State private var isLoadingAlbums = false
     @State private var foregroundWorkPreparing = false
-    @State private var isProcessingStripRevealed = false
     @State private var foregroundRefreshPending = false
     @State private var isFilterLoading = false
     @State private var albumLoadTask: Task<Void, Never>?
@@ -709,7 +808,12 @@ struct PhotoGridView: View {
                 .toolbar(.visible, for: .navigationBar)
                 .toolbar {
                     ToolbarItem(placement: .principal) {
-                        GridTitle(state: titleState, selectionTitle: selectionTitle)
+                        GridTitle(
+                            state: titleState, selectionTitle: selectionTitle,
+                            onChooseDate: displayCount > 0 ? { isChoosingDate = true } : nil
+                        )
+                        // A sheet on iPhone.
+                        .popover(isPresented: $isChoosingDate) { goToDatePicker }
                     }
                     ToolbarItem(placement: .navigationBarLeading) {
                         if isSelectionMode {
@@ -738,21 +842,15 @@ struct PhotoGridView: View {
                         }
                     }
 
-                    ToolbarItemGroup(placement: .bottomBar) {
-                        if isSelectionMode {
+                    if isSelectionMode {
+                        ToolbarItem(placement: .bottomBar) {
                             Button(L10n.PhotoGrid.selectAllNotUploaded) {
                                 collectNotUploaded(thenUpload: false)
                             }
                             .disabled(hashManager.isProcessing || isSelectingAll || !canSelectDisplayedPhotos)
-
-                            Spacer()
-
-                            Button(L10n.PhotoGrid.upload(selectedAssets.count)) {
-                                upload(selectedAssets)
-                            }
-                            .fontWeight(.semibold)
-                            .disabled(selectedAssets.isEmpty || isSelectingAll)
                         }
+                        ToolbarItem(placement: .bottomBar) { Spacer() }
+                        uploadToolbarItem
                     }
                 }
                 .alert(L10n.PhotoGrid.confirmTitle, isPresented: $showingUploadConfirmation) {
@@ -821,7 +919,12 @@ struct PhotoGridView: View {
                 if currentFilter == .favorites || currentFilter == .album {
                     refreshPhotoKitFilter()
                 }
+            } else if newPhase == .background, isSyncing {
+                wasSuspendedWhileSyncing = true
             }
+        }
+        .onReceive(NetworkReachability.shared.$isConnected.dropFirst().receive(on: RunLoop.main)) { isConnected in
+            if isConnected, syncProblem != nil { performAutoSync() }
         }
         .onDisappear {
             selectionTask?.cancel()
@@ -837,6 +940,14 @@ struct PhotoGridView: View {
             photoFilterTask?.cancel()
             libraryRefreshTask?.cancel()
             stopPrefetching()
+        }
+        .onChange(of: isTabBarHidden) { _, isHidden in
+            // The viewer and the selection bar would open underneath the sheet.
+            if isHidden { isChoosingDate = false }
+        }
+        .onChange(of: showingPhotoDetail) { _, isShowing in
+            // Photos uploaded in the viewer leave the grid once it is closed.
+            if !isShowing, currentFilter == .notUploaded { recomputeCounts() }
         }
         .onChange(of: photoLibraryManager.assetCount) { oldValue, newValue in
             if newValue > 0 && oldValue == 0 {
@@ -868,22 +979,17 @@ struct PhotoGridView: View {
                 startBackgroundProcessing()
             }
         }
-        .onChange(of: uploadManager.isUploading) { oldValue, newValue in
+        .onChange(of: uploadManager.isUploading) { _, isUploading in
             cachedNotUploadedCount = nil
             recomputeTask?.cancel()
             countComputeVersion &+= 1
-            if newValue { waitingForPostUploadRefresh = true }
-            if oldValue && !newValue {
-                waitingForPostUploadRefresh = true
-                Task { @MainActor in
-                    do { try await Task.sleep(nanoseconds: 500_000_000) }
-                    catch { return }
-                    await hashManager.refreshStatusCacheAsync()
-                    guard !uploadManager.isUploading else { return }
-                    waitingForPostUploadRefresh = false
-                    scheduleCountRefresh()
-                }
-            }
+            if isUploading { waitingForPostUploadRefresh = true }
+        }
+        // Reading the server's list marks uploaded photos as unchecked. Without
+        // another check they would lose their badge until the app is opened again.
+        .onReceive(uploadManager.$finishedRuns.dropFirst().receive(on: RunLoop.main)) { _ in
+            waitingForPostUploadRefresh = false
+            startBackgroundProcessing()
         }
         .onChange(of: isSyncing) { _, syncing in
             if syncing {
@@ -894,15 +1000,17 @@ struct PhotoGridView: View {
                 scheduleCountRefresh()
             }
         }
-        .onChange(of: hashManager.isProcessing) { oldValue, newValue in
-            if newValue {
+        // Not onChange(of:): a run that ends while another one starts within the
+        // same frame was missed, and with it the work below.
+        .onReceive(hashManager.$isProcessing.dropFirst().receive(on: DispatchQueue.main)) { isProcessing in
+            if isProcessing {
                 cachedNotUploadedCount = nil
                 recomputeTask?.cancel()
                 countComputeVersion &+= 1
                 // Pause only PhotoKit preheating. Do not clear visible cache or
                 // cancel existing image requests (the PR #90 spinner regression).
                 stopPrefetching()
-            } else if oldValue {
+            } else {
                 scheduleCountRefresh()
                 photoLibraryManager.refreshServerAssets()
                 syncPendingICloudIds()
@@ -1046,10 +1154,43 @@ struct PhotoGridView: View {
         }
     }
     
+    /// Long translations must not push the main action into the overflow menu.
+    @ToolbarContentBuilder
+    private var uploadToolbarItem: some ToolbarContent {
+        let item = ToolbarItem(placement: .bottomBar) {
+            Button(L10n.PhotoGrid.upload(selectedAssets.count)) {
+                upload(selectedAssets)
+            }
+            .fontWeight(.semibold)
+            .disabled(selectedAssets.isEmpty || isSelectingAll)
+        }
+        if #available(iOS 27.0, *) {
+            item.visibilityPriority(.high)
+        } else {
+            item
+        }
+    }
+
+    @ViewBuilder
+    private var syncProblemView: some View {
+        if let syncProblem {
+            HStack(spacing: 12) {
+                InlineMessage(text: syncProblem, kind: .warning)
+                Button(L10n.InitialSetup.retry, action: performAutoSync)
+                    .font(.subheadline.weight(.semibold))
+                    .opacity(isSyncing ? 0 : 1)
+                    .overlay { if isSyncing { ProgressView() } }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(Color(.systemGray6))
+        }
+    }
+
     @ViewBuilder
     private var processingStatusView: some View {
         if PhotoGridProcessingStripPolicy.isVisible(
-            isRevealed: isProcessingStripRevealed,
+            isRevealed: hashManager.showsProcessing,
             baselineInProgress: photoLibraryManager.foregroundBaselineProgress != nil
         ) {
             HStack(spacing: 6) {
@@ -1237,6 +1378,7 @@ struct PhotoGridView: View {
                 // Keep both progress stages below the NavigationView toolbar.
                 // Filter / Select controls always retain their full toolbar row.
                 PhotoKitBaselineBanner()
+                syncProblemView
                 processingStatusView
                 if currentFilter != .all {
                     filterIndicatorView
@@ -1252,16 +1394,6 @@ struct PhotoGridView: View {
                     .sensoryFeedback(.impact, trigger: isSelectionMode) { _, isSelecting in isSelecting }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
-            .task(id: hashManager.isProcessing) {
-                guard let transition = PhotoGridProcessingStripPolicy.transition(
-                    isProcessing: hashManager.isProcessing,
-                    isRevealed: isProcessingStripRevealed
-                ) else { return }
-                try? await Task.sleep(for: transition.after)
-                guard !Task.isCancelled else { return }
-                isProcessingStripRevealed = transition.revealed
-            }
-            .onDisappear { isProcessingStripRevealed = false }
             .onChange(of: refreshToken) { _, _ in
                 // Visible cells are rebound without onAppear after PhotoKit changes.
                 refreshCurrentVisibleDate()
@@ -1271,11 +1403,8 @@ struct PhotoGridView: View {
             .onChange(of: thumbnailTargetSize) { _, _ in
                 stopPrefetching()
                 if displayCount > 0 {
-                    prefetchThumbnails(aroundDisplayIndex: visibleDisplayIndices.min() ?? 0)
+                    prefetchThumbnails(aroundDisplayIndex: cellLocator.firstVisibleItem ?? 0)
                 }
-            }
-            .onDisappear {
-                visibleDisplayIndices.removeAll()
             }
         }
     }
@@ -1283,7 +1412,6 @@ struct PhotoGridView: View {
     // MARK: - Grid View with Dynamic Title
     
     @State private var titleState = GridTitleState()
-    @State private var visibleDisplayIndices: Set<Int> = []
     
     private var selectionTitle: String? {
         guard isSelectionMode else { return nil }
@@ -1300,6 +1428,7 @@ struct PhotoGridView: View {
             spacing: Self.gridSpacing,
             horizontalPadding: Self.gridHorizontalPadding,
             cell: { gridCell(at: $0) },
+            onCellHidden: { refreshCurrentVisibleDate() },
             onScrolledPastTopChanged: { titleState.isScrolledPastTop = $0 },
             onRefresh: { await refreshPhotosAsync() },
             onDragBegan: { handleDragBegan(at: $0) },
@@ -1308,25 +1437,14 @@ struct PhotoGridView: View {
         )
     }
     
-    private func updateVisibleDate(for displayIndex: Int, isAppearing: Bool) {
-        if isAppearing {
-            visibleDisplayIndices.insert(displayIndex)
-        } else {
-            visibleDisplayIndices.remove(displayIndex)
-        }
-        
-        refreshCurrentVisibleDate()
-    }
-
     private func refreshCurrentVisibleDate() {
-        guard let minDisplayIndex = visibleDisplayIndices.min(),
-              minDisplayIndex < displayCount else { return }
-        let date: Date? = if case .server(let asset) = timeline[minDisplayIndex] {
-            asset.creationDate
-        } else {
-            localAsset(at: minDisplayIndex)?.creationDate
+        guard var displayIndex = cellLocator.firstVisibleItem else { return }
+        // The row of the photo gone to can start with photos of a later month.
+        let columnCount = PhotoGridMetrics.columnCount(forWidth: gridContainerWidth)
+        if let target = titleState.jumpTarget, (displayIndex..<displayIndex + columnCount).contains(target) {
+            displayIndex = target
         }
-        guard let date else { return }
+        guard displayIndex < displayCount, let date = captureDate(at: displayIndex) else { return }
         
         let newText = DateFormatting.formatSectionDate(date)
         if newText != titleState.visibleDate {
@@ -1334,6 +1452,31 @@ struct PhotoGridView: View {
         }
     }
     
+    private func captureDate(at displayIndex: Int) -> Date? {
+        if case .server(let asset) = timeline[displayIndex] { return asset.creationDate }
+        return localAsset(at: displayIndex)?.creationDate
+    }
+
+    @ViewBuilder
+    private var goToDatePicker: some View {
+        // The grid is sorted newest first.
+        if displayCount > 0, let newest = captureDate(at: 0), let oldest = captureDate(at: displayCount - 1) {
+            let current = cellLocator.firstVisibleItem.flatMap { $0 < displayCount ? captureDate(at: $0) : nil }
+            GoToDatePicker(date: current ?? newest, range: min(oldest, newest)...newest, onChange: scrollToMonth)
+        }
+    }
+
+    /// Goes to the newest photo of the month, or the next older one if there is none.
+    private func scrollToMonth(of date: Date) {
+        guard let monthEnd = Calendar.current.dateInterval(of: .month, for: date)?.end else { return }
+        let position = LibraryTimeline.firstIndex(in: 0..<displayCount) {
+            (captureDate(at: $0) ?? .distantPast) < monthEnd
+        }
+        titleState.jumpTarget = min(position, displayCount - 1)
+        cellLocator.scrollToTop(item: min(position, displayCount - 1))
+        refreshCurrentVisibleDate()
+    }
+
     /// Library position of a photo from its position among the displayed photos
     /// of this device.
     private func resolveActualIndex(_ localIndex: Int) -> Int {
@@ -1382,7 +1525,6 @@ struct PhotoGridView: View {
                 if !isSelectionMode { openPhotoDetail(at: displayIndex) }
             }
             .onAppear { onItemAppear(displayIndex: displayIndex) }
-            .onDisappear { onItemDisappear(displayIndex: displayIndex) }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(accessibilityTitle(isVideo: asset.isVideo, date: asset.creationDate))
             .accessibilityValue(asset.isFavorite
@@ -1429,8 +1571,6 @@ struct PhotoGridView: View {
             }
         case .appear:
             onItemAppear(displayIndex: displayIndex)
-        case .disappear:
-            onItemDisappear(displayIndex: displayIndex)
         }
     }
     
@@ -1914,7 +2054,7 @@ struct PhotoGridView: View {
         if canReuseIndices, let result = manager.fetchResult {
             cachedNotUploadedFetchResult = result
             cachedNotUploadedGeneration = manager.assetFetchGeneration
-            if currentFilter == .notUploaded {
+            if currentFilter == .notUploaded, !showingPhotoDetail || filteredIndices == cachedNotUploadedIndices {
                 filteredIndices = cachedNotUploadedIndices
                 filteredFetchResult = result
                 fetchStorage.filteredIndexGeneration = manager.assetIndexGeneration
@@ -2037,12 +2177,11 @@ struct PhotoGridView: View {
 
                 if self.currentFilter == .notUploaded {
                     let indicesChanged = self.filteredIndices != notUploadedIndices
+                    // An upload must not close the viewer it was started from.
+                    if self.showingPhotoDetail && indicesChanged { return }
                     // Reloading every visible cell is only needed when positions
                     // or the fetch they index into actually changed.
                     let needsRebind = indicesChanged || self.filteredFetchResult !== result
-                    if self.showingPhotoDetail && indicesChanged {
-                        self.showingPhotoDetail = false
-                    }
                     if indicesChanged {
                         self.filteredIndices = notUploadedIndices
                     }
@@ -2077,11 +2216,7 @@ struct PhotoGridView: View {
     
     private func onItemAppear(displayIndex: Int) {
         prefetchThumbnails(aroundDisplayIndex: displayIndex)
-        updateVisibleDate(for: displayIndex, isAppearing: true)
-    }
-    
-    private func onItemDisappear(displayIndex: Int) {
-        updateVisibleDate(for: displayIndex, isAppearing: false)
+        refreshCurrentVisibleDate()
     }
     
     private func stopPrefetching() {
@@ -2169,7 +2304,6 @@ struct PhotoGridView: View {
         await hashManager.refreshStatusCacheAsync()
         
         // Reset scroll tracking state
-        visibleDisplayIndices.removeAll()
         titleState.visibleDate = ""
         titleState.isScrolledPastTop = false
         
@@ -2347,7 +2481,10 @@ struct PhotoGridView: View {
         dragState.reset()
 
         Task.detached(priority: .userInitiated) {
-            let result = PHAsset.fetchAssets(withLocalIdentifiers: identifiersToUpload, options: nil)
+            // Uploads in the order of the grid.
+            let options = PHFetchOptions()
+            options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+            let result = PHAsset.fetchAssets(withLocalIdentifiers: identifiersToUpload, options: options)
             var assetsToUpload: [PHAsset] = []
             assetsToUpload.reserveCapacity(result.count)
             result.enumerateObjects { asset, _, _ in
@@ -2383,6 +2520,7 @@ struct PhotoGridView: View {
         }
         
         isSyncing = true
+        wasSuspendedWhileSyncing = false
         
         ServerAssetSyncService.shared.syncServerAssets(
             serverURL: serverURL,
@@ -2400,11 +2538,20 @@ struct PhotoGridView: View {
         case .success(let syncResult):
             logInfo("Auto sync completed: \(syncResult.syncType), total: \(syncResult.totalAssets), upserted: \(syncResult.upsertedCount), deleted: \(syncResult.deletedCount)", category: .sync)
             
+            syncProblem = nil
             hashManager.refreshStatusCache()
             photoLibraryManager.refreshServerAssets(serverChanged: syncResult.hasChanges)
             
         case .failure(let error):
             logError("Auto sync failed: \(error.localizedDescription)", category: .sync)
+            if wasSuspendedWhileSyncing {
+                performAutoSync()
+                return
+            }
+            // A SyncError concerns this device, not the server.
+            if !(error is SyncError) {
+                syncProblem = UserFacingError.message(for: error, context: .upload)
+            }
         }
         startBackgroundProcessing()
     }
@@ -2422,7 +2569,7 @@ private func accessibilityTitle(isVideo: Bool, date: Date?) -> Text {
 }
 
 private enum GridCellEvent {
-    case tap, longPress, appear, disappear
+    case tap, longPress, appear
 }
 
 private struct PhotoGridItemView: View {
@@ -2501,7 +2648,6 @@ private struct PhotoGridItemView: View {
             appliedEditGeneration = nil
             observedAssetIdentifier = nil
             observedContentRevision = nil
-            onEvent(.disappear)
         }
         .onChange(of: assetIndex) { _, _ in
             // Rebind only visible rows. Offscreen rows have released their assets.
