@@ -883,6 +883,9 @@ struct PhotoGridView: View {
     @State private var isLoadingAlbums = false
     @State private var foregroundWorkPreparing = false
     @State private var foregroundRefreshPending = false
+    /// The last part of `foregroundWorkPreparing` after a long time without the
+    /// app. The grid can be used meanwhile.
+    @State private var isReadingOlderChanges = false
     @State private var isFilterLoading = false
     @State private var albumLoadTask: Task<Void, Never>?
     @State private var photoFilterTask: Task<Void, Never>?
@@ -1414,8 +1417,10 @@ struct PhotoGridView: View {
 
     @ViewBuilder
     private var processingStatusView: some View {
+        // Only the list of photos without a backup is incomplete without them.
+        let explainsOlderChanges = isReadingOlderChanges && currentFilter == .notUploaded
         if PhotoGridProcessingStripPolicy.isVisible(
-            isRevealed: hashManager.showsProcessing,
+            isRevealed: hashManager.showsProcessing || explainsOlderChanges,
             baselineInProgress: photoLibraryManager.foregroundBaselineProgress != nil
         ) {
             HStack(spacing: 6) {
@@ -1426,6 +1431,8 @@ struct PhotoGridView: View {
                 Group {
                     if processingStage == .readingPhotoLibrary {
                         ReplayProgressText(progress: photoLibraryManager.foregroundReplayProgress)
+                    } else if !hashManager.showsProcessing {
+                        Text(L10n.PhotoGrid.processingReadingPhotoLibrary)
                     } else {
                         Text(getProcessingStatusText())
                     }
@@ -1475,7 +1482,7 @@ struct PhotoGridView: View {
             processed: hashManager.processedAssetsCount,
             total: hashManager.totalAssetsToProcess,
             isSyncing: isSyncing,
-            foregroundWorkPreparing: foregroundWorkPreparing
+            foregroundWorkPreparing: foregroundWorkPreparing && !isReadingOlderChanges
         )
     }
 
@@ -1545,6 +1552,10 @@ struct PhotoGridView: View {
         // placeholder; only an admitted hash run should defer new work.
         guard !hashManager.hasActivePipeline, !foregroundWorkPreparing else {
             foregroundRefreshPending = true
+            // A sync that ends meanwhile must not keep the grid waiting for them.
+            if isReadingOlderChanges, hashManager.isProcessing, !hashManager.hasActivePipeline {
+                hashManager.clearPreparingState()
+            }
             return
         }
 
@@ -1561,12 +1572,20 @@ struct PhotoGridView: View {
             logDebug("Foreground PhotoKit work waiting for verification gate", category: .hash)
             await ServerAssetVerificationGate.shared.acquire()
             logDebug("Foreground PhotoKit verification gate acquired", category: .hash)
+            if !manager.readPhotoJournalBriefly() {
+                let identifiers = manager.photoWorkBeforeOlderChanges()
+                await ServerAssetVerificationGate.shared.release()
+                await MainActor.run { processBeforeOlderChanges(identifiers) }
+                await manager.readOlderPhotoChanges()
+                await ServerAssetVerificationGate.shared.acquire()
+            }
             let work = manager.prepareForegroundPhotoWork()
             await ServerAssetVerificationGate.shared.release()
             logDebug("Foreground PhotoKit verification gate released", category: .hash)
             await MainActor.run {
                 logDebug("Foreground PhotoKit preparation completed", category: .hash)
                 foregroundWorkPreparing = false
+                isReadingOlderChanges = false
                 // Unacknowledged work is prepared again in the foreground.
                 guard !isAppInBackground else { return }
                 // Which photos are uploaded is known once their inventory is complete.
@@ -1592,6 +1611,16 @@ struct PhotoGridView: View {
                     startBackgroundProcessing()
                 }
             }
+        }
+    }
+
+    private func processBeforeOlderChanges(_ identifiers: [String]) {
+        isReadingOlderChanges = true
+        guard !hashManager.hasActivePipeline else { return }
+        if identifiers.isEmpty || isAppInBackground {
+            hashManager.clearPreparingState()
+        } else {
+            hashManager.startBackgroundProcessing(identifiers: identifiers, onlyThese: true)
         }
     }
 
@@ -1815,7 +1844,7 @@ struct PhotoGridView: View {
               photoLibraryManager.fetchResult != nil else { return false }
         // Never claim everything is backed up while that is still being checked.
         guard currentFilter == .notUploaded else { return true }
-        return filteredPhotos != nil && !hashManager.isProcessing && !isSyncing
+        return filteredPhotos != nil && !hashManager.isProcessing && !isSyncing && !foregroundWorkPreparing
             && !uploadManager.isUploading && !waitingForPostUploadRefresh
     }
 

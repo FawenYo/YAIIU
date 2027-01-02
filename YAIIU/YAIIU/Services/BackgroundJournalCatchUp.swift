@@ -49,7 +49,10 @@ enum BackgroundJournalCatchUp {
         Task.detached(priority: .utility) {
             let manager = await MainActor.run { PhotoLibraryManager.shared }
             await ServerAssetVerificationGate.shared.acquire()
-            let caughtUp = manager.catchUpPhotoJournal(stopRequested: { expired.withLock { $0 } })
+            // Opened meanwhile, the app continues without making the user wait.
+            let caughtUp = manager.catchUpPhotoJournal(stopRequested: {
+                expired.withLock { $0 } || !AppRuntimeState.shared.isInBackground
+            })
             await ServerAssetVerificationGate.shared.release()
 
             let outcome = caughtUp ? "caught up" : expired.withLock { $0 } ? "stopped by the system" : "incomplete"

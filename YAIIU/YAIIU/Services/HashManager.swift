@@ -446,6 +446,8 @@ class HashManager: ObservableObject {
     
     private var processingQueue: [String] = []
     private var runStartedAt = Date.distantPast
+    /// The only photos the current run may compare with the server; nil for all.
+    private var checkedIdentifiers: Set<String>?
     private var isHashingActive = false
     private var isCheckingActive = false
     private var isStopping = false
@@ -676,15 +678,18 @@ class HashManager: ObservableObject {
         )
     }
 
+    /// Pass `onlyThese` while photo library changes are still unread: the hash of
+    /// any other photo can then be outdated and must not be matched.
     @MainActor
-    func startBackgroundProcessing(identifiers: [String]) {
-        startBackgroundProcessing(identifiers: identifiers, snapshotsToInvalidate: nil)
+    func startBackgroundProcessing(identifiers: [String], onlyThese: Bool = false) {
+        startBackgroundProcessing(identifiers: identifiers, snapshotsToInvalidate: nil, onlyThese: onlyThese)
     }
 
     @MainActor
     private func startBackgroundProcessing(
         identifiers: [String],
-        snapshotsToInvalidate: [PhotoAssetSnapshot]?
+        snapshotsToInvalidate: [PhotoAssetSnapshot]?,
+        onlyThese: Bool = false
     ) {
         guard !isStopping && !isHashingActive && !isCheckingActive else { return }
         guard let runID = HashPipelinePolicy.admitIfIdle(using: runState, performSideEffects: { _ in
@@ -697,6 +702,7 @@ class HashManager: ObservableObject {
         }) else { return }
         shouldStop = false
         runStartedAt = Date()
+        checkedIdentifiers = onlyThese ? Set(identifiers) : nil
         isSyncStatusCacheReady = false
         isProcessing = true
         iCloudIdMatchCount = 0
@@ -826,6 +832,13 @@ class HashManager: ObservableObject {
     private func allowBackgroundUploads() {
         SharedSettings.shared.initialServerMatch.complete(startedAt: runStartedAt)
         Task { await LivePhotoLinkService.shared.queueMissingVideos() }
+    }
+
+    /// Call off the main thread. A check limited to some photos can leave the
+    /// hashes of others uncompared.
+    private func allowBackgroundUploadsAfterCheck() {
+        guard checkedIdentifiers == nil || !DatabaseManager.shared.hasUncheckedHashes() else { return }
+        allowBackgroundUploads()
     }
 
     private struct ReusedChecksum {
@@ -1225,14 +1238,17 @@ class HashManager: ObservableObject {
                 return
             }
 
-            let records: [MultiResourceHashRecord] = await withCheckedContinuation { continuation in
+            let unchecked: [MultiResourceHashRecord] = await withCheckedContinuation { continuation in
                 DatabaseManager.shared.getMultiResourceHashesNotFullyOnServerAsync {
                     continuation.resume(returning: $0)
                 }
             }
+            let records = self.checkedIdentifiers.map { identifiers in
+                unchecked.filter { identifiers.contains($0.assetId) }
+            } ?? unchecked
             guard self.isCurrentRun(runID), !Task.isCancelled, !self.shouldStop else { return }
             guard !records.isEmpty else {
-                self.allowBackgroundUploads()
+                self.allowBackgroundUploadsAfterCheck()
                 await MainActor.run { self.finishProcessing(runID: runID) }
                 return
             }
@@ -1265,7 +1281,7 @@ class HashManager: ObservableObject {
         let validRecords = records.filter { accessible.contains($0.assetId) }
         guard isCurrentRun(runID), !shouldStop, !Task.isCancelled else { return }
         guard !validRecords.isEmpty else {
-            allowBackgroundUploads()
+            allowBackgroundUploadsAfterCheck()
             await MainActor.run { self.finishProcessing(runID: runID) }
             return
         }
@@ -1364,7 +1380,7 @@ class HashManager: ObservableObject {
             guard didPublish else { return }
             published = true
         }
-        allowBackgroundUploads()
+        allowBackgroundUploadsAfterCheck()
         logInfo(
             "Cloud verification completed: checked=\(validRecords.count), metadataQueued=\(queuedCount), "
                 + "elapsed=\(String(format: "%.1f", Date().timeIntervalSince(startedAt)))s",

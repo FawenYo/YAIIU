@@ -1166,6 +1166,57 @@ final class PhotoLibraryManager: NSObject, ObservableObject, PHPhotoLibraryChang
         }
     }
 
+    /// Returns false when `isOver`, given the seconds spent, ended it before the end
+    /// of the change history; true when the history was read, or when only
+    /// `prepareForegroundPhotoWork` can handle it. Call while holding
+    /// ServerAssetVerificationGate.
+    private func readPhotoJournal(until isOver: @escaping (TimeInterval) -> Bool) -> Bool {
+        let startedAt = Date()
+        var isUnfinished = false
+        _ = catchUpPhotoJournal(stopRequested: {
+            isUnfinished = isOver(Date().timeIntervalSince(startedAt))
+            return isUnfinished
+        })
+        return !isUnfinished
+    }
+
+    /// Returns false when the history is too long to let the user wait for it.
+    func readPhotoJournalBriefly() -> Bool {
+        readPhotoJournal { $0 >= 2 }
+    }
+
+    /// What can be checked while older changes are still unread: new photos, and
+    /// the changes read so far. Call while holding ServerAssetVerificationGate.
+    func photoWorkBeforeOlderChanges() -> [String] {
+        Self.foregroundChangeQueue.sync {
+            do {
+                let added = try BackgroundUploadDatabase.shared.addNewPhotos(LibraryPhoto.lastAdded())
+                logInfo("Many photo library changes are unread; checking new photos first: new=\(added)", category: .hash)
+            } catch {
+                logError("Could not look for new photos: \(error.localizedDescription)", category: .hash)
+            }
+            return visibleForegroundPendingIdentifiers()
+        }
+    }
+
+    /// Reads the rest of a long change history, but lets syncs and checks that wait
+    /// for the same gate go first.
+    func readOlderPhotoChanges() async {
+        let startedAt = Date()
+        var turns = 0
+        var isFinished = false
+        while !isFinished {
+            await AppRuntimeState.shared.waitUntilForeground()
+            await ServerAssetVerificationGate.shared.acquire()
+            // Every turn has to get somewhere, however many are waiting.
+            isFinished = readPhotoJournal { $0 >= 0.3 && ServerAssetVerificationGate.shared.hasWaiters }
+            await ServerAssetVerificationGate.shared.release()
+            turns += 1
+        }
+        let elapsed = String(format: "%.1f", Date().timeIntervalSince(startedAt))
+        logInfo("Older photo library changes read: turns=\(turns), elapsed=\(elapsed)s", category: .hash)
+    }
+
     /// Bounds restarts when the extension keeps advancing the shared cursor
     /// while this replay runs; it applies the foreground effects itself then.
     private static let maxCursorMoveRestarts = 3
