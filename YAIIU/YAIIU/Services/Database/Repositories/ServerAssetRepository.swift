@@ -739,10 +739,11 @@ final class ServerAssetRepository {
     }
 
     /// Assets of the synced account's timeline that no photo on this device
-    /// stands for, newest first; nil before its first sync and when the database
-    /// could not be read.
+    /// stands for, newest first; nil before its first sync, while details of the
+    /// assets are missing, and when the database could not be read.
     func serverOnlyAssets(syncedSince login: Date?) -> [RemoteAsset]? {
-        guard let ownerId = cachedAccount(syncedSince: login) else { return nil }
+        guard let ownerId = cachedAccount(syncedSince: login),
+              getSyncMetadata()?.hasLivePhotoVideos == true else { return nil }
 
         // Digests instead of strings: a large library has hundreds of thousands.
         var localHashes = Set<UInt64>()
@@ -1012,10 +1013,15 @@ final class ServerAssetRepository {
                 logWarning("Could not index iCloud GUIDs, lookups will be slow: \(self.connection.lastErrorMessage)", category: .database)
             }
 
+            // Keeps the columns of `saveDetailsReceive`.
             let sql = """
-            INSERT OR REPLACE INTO sync_metadata
+            INSERT INTO sync_metadata
             (id, last_sync_time, last_sync_type, user_id, total_assets, last_ack, server_url, has_live_photo_videos)
-            VALUES (1, ?, ?, ?, ?, ?, ?, ?);
+            VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                last_sync_time = excluded.last_sync_time, last_sync_type = excluded.last_sync_type,
+                user_id = excluded.user_id, total_assets = excluded.total_assets, last_ack = excluded.last_ack,
+                server_url = excluded.server_url, has_live_photo_videos = excluded.has_live_photo_videos;
             """
 
             var statement: OpaquePointer?
@@ -1047,13 +1053,39 @@ final class ServerAssetRepository {
         }
     }
 
+    /// Nil once every asset has its details.
+    func saveDetailsReceive(_ receive: AssetDetailsReceive?) -> Bool {
+        connection.dbQueue.sync {
+            let sql = """
+            UPDATE sync_metadata SET has_live_photo_videos = ?1, asset_checkpoint = ?2, details_position = ?3
+            WHERE id = 1;
+            """
+            var statement: OpaquePointer?
+            defer { sqlite3_finalize(statement) }
+            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            guard sqlite3_prepare_v2(connection.db, sql, -1, &statement, nil) == SQLITE_OK,
+                  sqlite3_bind_int(statement, 1, receive == nil ? 1 : 0) == SQLITE_OK,
+                  sqlite3_bind_text(statement, 2, receive?.syncCheckpoint, -1, transient) == SQLITE_OK,
+                  sqlite3_bind_text(statement, 3, receive?.position, -1, transient) == SQLITE_OK,
+                  sqlite3_step(statement) == SQLITE_DONE else {
+                logError("Failed to save the progress of asset details: \(connection.lastErrorMessage)", category: .database)
+                return false
+            }
+            return true
+        }
+    }
+
     func getSyncMetadata() -> SyncMetadata? {
         var metadata: SyncMetadata?
 
         connection.dbQueue.sync { [weak self] in
             guard let self = self else { return }
 
-            let sql = "SELECT id, last_sync_time, last_sync_type, user_id, total_assets, last_ack, server_url, has_live_photo_videos FROM sync_metadata WHERE id = 1;"
+            let sql = """
+            SELECT id, last_sync_time, last_sync_type, user_id, total_assets, last_ack, server_url, has_live_photo_videos,
+                   asset_checkpoint, details_position
+            FROM sync_metadata WHERE id = 1;
+            """
             var statement: OpaquePointer?
 
             if sqlite3_prepare_v2(self.connection.db, sql, -1, &statement, nil) == SQLITE_OK {
@@ -1074,7 +1106,13 @@ final class ServerAssetRepository {
                         serverURL: serverURL,
                         totalAssets: totalAssets,
                         lastAck: lastAck,
-                        hasLivePhotoVideos: sqlite3_column_int(statement, 7) != 0
+                        hasLivePhotoVideos: sqlite3_column_int(statement, 7) != 0,
+                        detailsReceive: sqlite3_column_text(statement, 8).map {
+                            AssetDetailsReceive(
+                                syncCheckpoint: String(cString: $0),
+                                position: sqlite3_column_text(statement, 9).map { String(cString: $0) }
+                            )
+                        }
                     )
                 }
             }

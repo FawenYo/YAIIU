@@ -126,6 +126,58 @@ final class PhotoChangeCursorLockstepTests: XCTestCase {
                        ["absent", "busy", "c", "raw-missing"])
     }
 
+    // MARK: - New photos ahead of the change history
+
+    func testNewPhotosGoToTheFrontOfTheQueueOnce() throws {
+        execute("""
+            INSERT INTO local_photo_assets (asset_id, is_hidden) VALUES ('in-library', 0);
+            INSERT INTO hash_cache (asset_id, sha1_hash, is_on_server, calculated_at) VALUES ('deleted-on-server', 'x', 0, 0);
+            INSERT INTO uploaded_assets (asset_id, resource_type, filename, immich_id, uploaded_at)
+            VALUES ('uploaded', 'heic', 'u.heic', 'id-u', 0);
+            INSERT INTO upload_jobs (asset_id, resource_type, filename, status, created_at, updated_at)
+            VALUES ('uploading', 'heic', 'b.heic', 'uploading', 0, 0);
+            INSERT INTO background_upload_queue (asset_id, enqueued_at) VALUES ('waiting', 5);
+            """)
+        let photos = ["new", "in-library", "deleted-on-server", "uploaded", "uploading", "waiting", "new-burst-frame"]
+            .map { LibraryPhoto(identifier: $0, isBurstFrame: $0 == "new-burst-frame") }
+
+        XCTAssertEqual(try background.addNewPhotos(photos), 2)
+
+        let queue = try background.getQueuedAssetIds(limit: 10)
+        XCTAssertEqual(Set(queue.prefix(2)), ["new", "new-burst-frame"])
+        XCTAssertEqual(queue.dropFirst(2), ["waiting"])
+        XCTAssertEqual(Set(hashRepository.getPendingForegroundPhotoIdentifiers()), ["new", "new-burst-frame"])
+        XCTAssertEqual(ids("SELECT asset_id FROM local_photo_assets WHERE is_burst_frame = 1;"), ["new-burst-frame"])
+
+        try background.removeQueuedAssets(["new"])
+        XCTAssertEqual(try background.addNewPhotos(photos), 0)
+        XCTAssertEqual(try background.getQueuedAssetIds(limit: 10), ["new-burst-frame", "waiting"])
+    }
+
+    func testJournalEntryOfAnUploadedNewPhotoKeepsItsReceipt() throws {
+        establishInventory(["kept"], token: start)
+        background.saveChangeToken(start)
+        XCTAssertEqual(try background.addNewPhotos([LibraryPhoto(identifier: "new", isBurstFrame: false)]), 1)
+        background.recordUploadedAsset(
+            assetId: "new", resourceType: "heic", filename: "new.heic", immichId: "id-new",
+            fileSize: 0, isDuplicate: false, adjustmentVersion: state("new").adjustmentVersion
+        )
+
+        for (inserted, updated, from, to) in [
+            (["new"], [], start, next), ([], ["new"], next, Data([0xA2])),
+        ] as [(Set<String>, Set<String>, Data, Data)] {
+            XCTAssertNotNil(background.commitPersistentChange(
+                insertedAssetIds: inserted, updatedAssetIds: updated, deletedAssetIds: [],
+                assetStates: ["new": state("new")],
+                expectedTokenData: from, tokenData: to,
+                allowsForegroundLockstep: true
+            ).summary)
+        }
+
+        XCTAssertTrue(background.isResourceUploaded(assetId: "new", resourceType: "heic"))
+        XCTAssertEqual(ids("SELECT asset_id FROM local_photo_assets ORDER BY asset_id;"), ["kept", "new"])
+    }
+
     func testExtensionCommitOutOfLockstepLeavesForegroundStateUntouched() {
         establishInventory(["kept"], token: start)
         let backgroundToken = Data([0xB0])

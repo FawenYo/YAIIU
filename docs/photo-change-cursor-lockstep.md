@@ -126,6 +126,42 @@ discovery budgets, and reports remaining work so the system runs it again.
   current pending list, since the extension is still applying the foreground
   effects itself.
 
+## New photos first
+
+iOS stops launching an app in the background when it was swiped away and not
+opened for three days. Only the upload extension still runs then, mostly when
+there are new photos. Their journal events come last, behind everything that
+happened since the last run, and thousands of events without any photo can use up
+the 15 seconds of a run before it gets to them.
+
+Both processes therefore take up new photos before they read a long journal:
+
+- `LibraryPhoto.lastAdded()` lists the newest additions to the library. It sorts
+  by `addedDate`, so a picture taken years ago and saved today is included.
+  Before iOS 26, which has no extension, it sorts by creation date.
+- `BackgroundUploadDatabase.addNewPhotos(_:)` keeps those with no trace in the
+  database (inventory, hash, receipt, job or queue) and applies what their
+  insertion event would: front of `background_upload_queue`, foreground pending
+  list and inventory. Any trace excludes a photo, or a copy deleted on the server
+  would be uploaded again.
+
+Comparing with the database instead of a date matters: a photo that arrives
+through iCloud keeps the time it was added on the other device. The later journal
+event of such a photo changes nothing, because both effect sets tolerate replay.
+
+The extension does this at the start of every run. The app does it only when
+`PhotoLibraryManager.readPhotoJournalBriefly()` has not reached the end of the
+journal after two seconds. It then checks the new photos and the changes known so
+far (`HashManager.startBackgroundProcessing(identifiers:onlyThese:)`) while
+`readOlderPhotoChanges()` reads on. Meanwhile:
+
+- the grid can be used, and only the Not Uploaded filter shows that changes are
+  still being read
+- no other hash is compared with the server, because an unread change can have
+  made it outdated
+- reading pauses whenever something else waits for
+  `ServerAssetVerificationGate`, so a sync does not wait for the journal
+
 ## Background catch-up
 
 `BackgroundJournalCatchUp` schedules a `BGProcessingTask` that runs the app's
@@ -133,9 +169,10 @@ replay while the device is charging. It is requested when the app enters the
 background and again on every run, at least one hour apart; the system decides
 when it runs. It advances the cursors only and does not hash or upload.
 
-When the system ends the task, the current window commits and the next replay
-resumes from it. The task never scans the whole library: a missing, expired or
-diverged cursor is left for the next time the app opens.
+When the system ends the task or the user opens the app, the current window
+commits and the next replay resumes from it. The task never scans the whole
+library: a missing, expired or diverged cursor is left for the next time the app
+opens.
 
 ## Realignment
 

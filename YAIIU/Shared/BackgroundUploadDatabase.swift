@@ -174,6 +174,32 @@ extension PHAsset {
     }
 }
 
+/// A photo or video of this device and what the local inventory stores about it.
+struct LibraryPhoto {
+    let identifier: String
+    let isBurstFrame: Bool
+
+    /// The newest additions to the library. Compare them with the database rather
+    /// than with a date: a photo from another device of the same iCloud library
+    /// keeps the time it was added there, however late it arrives here.
+    static func lastAdded(limit: Int = 1_000) -> [LibraryPhoto] {
+        let options = PHFetchOptions.includingAllBurstAssets()
+        options.wantsIncrementalChangeDetails = false
+        options.fetchLimit = limit
+        // A picture that was only saved now can have been taken years ago.
+        let key = if #available(iOS 26.0, *) { "addedDate" } else { "creationDate" }
+        options.sortDescriptors = [NSSortDescriptor(key: key, ascending: false)]
+        var photos: [LibraryPhoto] = []
+        PHAsset.fetchAssets(with: options).enumerateObjects { asset, _, _ in
+            guard asset.mediaType == .image || asset.mediaType == .video else { return }
+            photos.append(LibraryPhoto(
+                identifier: asset.localIdentifier, isBurstFrame: asset.isNonRepresentativeBurstFrame
+            ))
+        }
+        return photos
+    }
+}
+
 /// PhotoKit updated identifiers also include changes that do not modify media.
 /// Reuse a cache entry only when both the stored and current versions are known.
 enum PhotoAssetVersionPolicy {
@@ -943,6 +969,63 @@ final class BackgroundUploadDatabase {
                 throw sqliteError("Commit queue transaction")
             }
             committed = true
+        }
+    }
+
+    /// Takes up photos this database has never seen without waiting for their own
+    /// entry in the change history, which then changes nothing. They go to the
+    /// front of the upload queue. Returns how many there were.
+    func addNewPhotos(_ photos: [LibraryPhoto]) throws -> Int {
+        guard !photos.isEmpty else { return 0 }
+        return try queue.sync {
+            guard sqlite3_exec(db, "BEGIN IMMEDIATE TRANSACTION", nil, nil, nil) == SQLITE_OK else {
+                throw sqliteError("Begin adding new photos")
+            }
+            var committed = false
+            defer {
+                if !committed { sqlite3_exec(db, "ROLLBACK", nil, nil, nil) }
+            }
+
+            // Any trace means that the photo was handled before. It must not be
+            // queued again, for example after its copy was deleted on the server.
+            let known = ["local_photo_assets", "hash_cache", "uploaded_assets", "upload_jobs", "background_upload_queue"]
+                .map { "EXISTS (SELECT 1 FROM \($0) WHERE asset_id = ?1)" }
+                .joined(separator: " OR ")
+            let statements = try [
+                "SELECT \(known)",
+                "INSERT INTO background_upload_queue (asset_id, enqueued_at) VALUES (?1, ?2)",
+                "INSERT OR IGNORE INTO foreground_photo_pending_assets (asset_id) VALUES (?1)",
+                "INSERT INTO local_photo_assets (asset_id, is_hidden, is_burst_frame) VALUES (?1, 0, ?2)",
+            ].map { sql in
+                var statement: OpaquePointer?
+                guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+                    throw sqliteError("Prepare adding new photos")
+                }
+                return statement
+            }
+            defer { statements.forEach { sqlite3_finalize($0) } }
+
+            var added = 0
+            for photo in photos {
+                for statement in statements {
+                    sqlite3_reset(statement)
+                    sqlite3_bind_text(statement, 1, photo.identifier, -1, SQLITE_TRANSIENT)
+                }
+                guard sqlite3_step(statements[0]) == SQLITE_ROW else { throw sqliteError("Look up new photo") }
+                guard sqlite3_column_int(statements[0], 0) == 0 else { continue }
+                sqlite3_bind_double(statements[1], 2, Date.distantPast.timeIntervalSince1970)
+                sqlite3_bind_int(statements[3], 2, photo.isBurstFrame ? 1 : 0)
+                guard statements.dropFirst().allSatisfy({ sqlite3_step($0) == SQLITE_DONE }) else {
+                    throw sqliteError("Add new photo")
+                }
+                added += 1
+            }
+            statements.forEach { sqlite3_reset($0) }
+            guard sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK else {
+                throw sqliteError("Commit new photos")
+            }
+            committed = true
+            return added
         }
     }
 

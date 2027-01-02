@@ -78,6 +78,19 @@ that list never exceeds `ImmichAPIService.syncBatchSize` (1,000) entries.
   preceded by invalidation of the checksums it can change.
   `ServerAssetVerificationGate` still keeps hash verification from reading the
   cache while a sync is in progress.
+- **Details added by an update.** A migration that adds columns to
+  `server_assets_cache` clears `sync_metadata.has_live_photo_videos`, and every
+  asset has to arrive once more to fill them. That takes minutes in a large
+  library, so a sync only brings the changes, and `receiveDetails` follows it in
+  the background. It holds the gate only while it saves a batch.
+  - The server keeps one checkpoint per session. `asset_checkpoint` remembers the
+    one of the regular sync, which sends it back before its next asset stream.
+    `details_position` is the last asset received; the next run acknowledges it
+    and continues behind it, also after the app was closed.
+  - A sync cancels a running `receiveDetails` and waits for it first, because
+    both move the checkpoint. It is started again when the sync has succeeded.
+  - Until it is complete, `serverOnlyAssets` returns nil and the grid keeps the
+    server photos it showed last.
 - **Progress.** Each asset batch reports `.fetchingAssets` with the running
   count, which the setup screen shows as "Fetching assets (N)".
 - **Streaming response.** Both stream fetches use `URLSession.shared.bytes(for:)`
@@ -172,7 +185,10 @@ that list never exceeds `ImmichAPIService.syncBatchSize` (1,000) entries.
   need a per-row `autoreleasepool` that wraps `sqlite3_step`.
 - Any new cache mutation in a batch must invalidate the checksums it can
   change before writing, and must not send acks; only the end of
-  `performSync` acknowledges.
+  `performSync` and `receiveDetails` acknowledge.
+- A new column that existing assets need: add it in a migration that clears
+  `has_live_photo_videos`, as version 21 does, together with `asset_checkpoint`
+  and `details_position`, so that a receive in progress starts over.
 - A new metadata field that updates rows by `immich_id` needs a column in
   `server_asset_metadata_pending` (added through a new migration), staging in
   its update method, and a matching `COALESCE` in `mergePendingMetadata`.

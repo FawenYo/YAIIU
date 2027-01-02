@@ -491,6 +491,7 @@ final class BackgroundUploadExtensionCore {
         var bootstrapTokenData: Data?
 
         if database.loadChangeToken() != nil {
+            try timeStage("create.new-photos") { try queueNewPhotos() }
             let ingestion = try timeStage("create.ingest") { try ingestPersistentChanges() }
             switch ingestion {
             case .ready:
@@ -806,6 +807,18 @@ final class BackgroundUploadExtensionCore {
         // A window holds an updated asset PhotoKit cannot resolve; nothing in
         // that window was committed.
         case unresolvedUpdate
+    }
+
+    /// Thousands of older changes can precede a photo in the history, most of them
+    /// without any photo. Reading them can take several runs, and those can be a
+    /// day apart.
+    private func queueNewPhotos() throws {
+        // The inventory describes the whole library, not a selection of it.
+        guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized else { return }
+        let added = try database.addNewPhotos(LibraryPhoto.lastAdded())
+        if added > 0 {
+            log("Queued \(added) new photo(s) ahead of the change history")
+        }
     }
 
     /// Copies PhotoKit's durable change history into our app-group queue. Each

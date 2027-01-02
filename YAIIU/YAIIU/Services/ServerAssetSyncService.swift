@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // MARK: - Sync Progress
 
@@ -21,7 +22,7 @@ protocol ServerAssetSyncAPI {
     func streamAssets(
         serverURL: String,
         apiKey: String,
-        onBatch: ([StreamAsset]) throws -> Void
+        onBatch: ([StreamAsset]) async throws -> Void
     ) async throws -> SyncStreamSummary
     func streamAssetMetadata(
         serverURL: String,
@@ -29,6 +30,7 @@ protocol ServerAssetSyncAPI {
         onBatch: (AssetMetadataChanges) throws -> Void
     ) async throws -> SyncStreamSummary
     func sendSyncAck(acks: [String], serverURL: String, apiKey: String) async throws
+    func assetCheckpoint(serverURL: String, apiKey: String) async throws -> String?
     func forgetAssetCheckpoint(serverURL: String, apiKey: String) async throws
 }
 
@@ -43,6 +45,7 @@ protocol ServerAssetSyncStore {
     func applyMetadataChanges(_ changes: AssetMetadataChanges) -> Bool
     func pendingSourceChecksums(for immichIds: [String]) -> [String]
     func saveSyncMetadata(lastSyncTime: Date, syncType: String, userId: String, serverURL: String, totalAssets: Int, lastAck: String?, hasLivePhotoVideos: Bool) -> Bool
+    func saveDetailsReceive(_ receive: AssetDetailsReceive?) -> Bool
     func getServerAssetsCacheCount() -> Int
     func backfillImmichIdsFromServerCache() -> Int
 }
@@ -57,9 +60,14 @@ actor ServerAssetVerificationGate {
 
     private var held = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
+    private let waiterCount = OSAllocatedUnfairLock(initialState: 0)
+
+    /// Whether others wait for their turn, so that long work can let them go first.
+    nonisolated var hasWaiters: Bool { waiterCount.withLock { $0 > 0 } }
 
     func acquire() async {
         if held {
+            waiterCount.withLock { $0 += 1 }
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 waiters.append(continuation)
             }
@@ -72,6 +80,7 @@ actor ServerAssetVerificationGate {
         if waiters.isEmpty {
             held = false
         } else {
+            waiterCount.withLock { $0 -= 1 }
             waiters.removeFirst().resume()
         }
     }
@@ -103,6 +112,8 @@ class ServerAssetSyncService {
     private let dbManager: ServerAssetSyncStore
 
     private var isSyncing = false
+    private var detailsTask: Task<Void, Never>?
+    /// Guards `isSyncing` and `detailsTask`.
     private let syncQueue = DispatchQueue(label: "com.yaiiu.serverassetsync", qos: .userInitiated)
 
     init(
@@ -168,6 +179,11 @@ class ServerAssetSyncService {
                 return
             }
 
+            // Both move the server's only checkpoint and write the same rows.
+            let detailsTask = self.syncQueue.sync { self.detailsTask }
+            detailsTask?.cancel()
+            await detailsTask?.value
+
             // Hold this gate across the complete stream transaction (including
             // reset retries) so no hash check can read intermediate cache rows.
             await ServerAssetVerificationGate.shared.acquire()
@@ -186,7 +202,13 @@ class ServerAssetSyncService {
 
             // Release before reporting so a caller may start the next sync from its completion.
             await ServerAssetVerificationGate.shared.release()
-            self.syncQueue.sync { self.isSyncing = false }
+            let lacksDetails = (try? outcome.get())?.lacksDetails == true
+            self.syncQueue.sync {
+                self.isSyncing = false
+                self.detailsTask = lacksDetails ? Task.detached(priority: .utility) {
+                    await self.receiveDetails(serverURL: serverURL, apiKey: apiKey)
+                } : nil
+            }
 
             await MainActor.run { completion(outcome) }
             if case .success(let result) = outcome {
@@ -265,14 +287,31 @@ class ServerAssetSyncService {
             }
         }
 
+        // Assets cached before an update lack what it added. Receiving all of them
+        // again takes minutes in a large library, so `receiveDetails` does that
+        // afterwards and this sync only brings what has changed.
         var hasLivePhotoVideos = true
+        var detailsReceive: AssetDetailsReceive?
         if syncType == "delta", syncMetadata?.hasLivePhotoVideos == false {
-            do {
-                try await apiService.forgetAssetCheckpoint(serverURL: serverURL, apiKey: apiKey)
-                logInfo("Receiving every server asset once more to fill in details added by an update", category: .sync)
-            } catch {
-                hasLivePhotoVideos = false
-                logWarning("Could not request every server asset again; the next sync retries it: \(error.localizedDescription)", category: .sync)
+            hasLivePhotoVideos = false
+            detailsReceive = syncMetadata?.detailsReceive
+            if detailsReceive == nil {
+                do {
+                    // The server has none when an earlier version of the app, which
+                    // could not continue, was closed while it received every asset.
+                    let checkpoint = try await apiService.assetCheckpoint(serverURL: serverURL, apiKey: apiKey)
+                        ?? lastAck.flatMap { $0.hasPrefix("AssetV2|") ? $0 : nil }
+                    detailsReceive = checkpoint.map { AssetDetailsReceive(syncCheckpoint: $0) }
+                    // Without any checkpoint this stream brings every asset anyway.
+                    hasLivePhotoVideos = checkpoint == nil
+                } catch {
+                    logWarning("Could not prepare to receive asset details; the next sync retries it: \(error.localizedDescription)", category: .sync)
+                }
+            }
+            if let detailsReceive {
+                try await apiService.sendSyncAck(
+                    acks: [detailsReceive.syncCheckpoint], serverURL: serverURL, apiKey: apiKey
+                )
             }
         }
 
@@ -337,6 +376,12 @@ class ServerAssetSyncService {
         ) else {
             throw SyncError.syncFailed(reason: "Failed to persist sync metadata")
         }
+        if let syncCheckpoint = assetSummary.acksByType["AssetV2"] {
+            detailsReceive?.syncCheckpoint = syncCheckpoint
+        }
+        if let detailsReceive, !dbManager.saveDetailsReceive(detailsReceive) {
+            throw SyncError.syncFailed(reason: "Failed to persist the progress of asset details")
+        }
 
         if !acks.isEmpty {
             try await apiService.sendSyncAck(acks: acks, serverURL: serverURL, apiKey: apiKey)
@@ -358,8 +403,74 @@ class ServerAssetSyncService {
             backfilledCount: backfilledCount,
             deletedCount: deletedCount,
             metadataChangeCount: metadataUpserts + metadataDeletes,
-            needsFullSync: false
+            needsFullSync: false,
+            lacksDetails: detailsReceive != nil
         )
+    }
+
+    /// Receives every asset again to fill in what an update added to the cache.
+    /// Runs beside everything else and holds the gate only while it saves a batch.
+    /// The next sync interrupts it; it then continues behind the last saved batch,
+    /// as it does after the app was closed.
+    private func receiveDetails(serverURL: String, apiKey: String) async {
+        guard let metadata = dbManager.getSyncMetadata(), let receive = metadata.detailsReceive else { return }
+        let startedAt = Date()
+        var received = 0
+        logInfo(
+            "Receiving every server asset once more to fill in details added by an update"
+                + (receive.position == nil ? "" : ", continuing where it stopped"),
+            category: .sync
+        )
+        do {
+            if let position = receive.position {
+                try await apiService.sendSyncAck(acks: [position], serverURL: serverURL, apiKey: apiKey)
+            } else {
+                try await apiService.forgetAssetCheckpoint(serverURL: serverURL, apiKey: apiKey)
+            }
+            let summary = try await apiService.streamAssets(serverURL: serverURL, apiKey: apiKey) { batch in
+                try await saveDetails(batch, userId: metadata.userId)
+                received += batch.count
+            }
+            // The next sync is told to reset as well and starts over.
+            guard summary.resetAck == nil else { return }
+            if !summary.acks.isEmpty {
+                try await apiService.sendSyncAck(acks: summary.acks, serverURL: serverURL, apiKey: apiKey)
+            }
+            try await saveDetails([], userId: metadata.userId, isComplete: true)
+        } catch {
+            let message = "Receiving asset details stopped after \(received) assets; the next sync continues"
+            if error is CancellationError || Task.isCancelled {
+                logDebug(message, category: .sync)
+            } else {
+                logWarning("\(message): \(error.localizedDescription)", category: .sync)
+            }
+            return
+        }
+        logInfo(
+            "Received the details of all server assets: fetched=\(received), "
+                + "elapsed=\(String(format: "%.1f", Date().timeIntervalSince(startedAt)))s",
+            category: .sync
+        )
+        await PhotoLibraryManager.shared.refreshServerAssets(serverChanged: true)
+        // On its own, because the next sync waits for this one to end.
+        Task { await LivePhotoLinkService.shared.queueMissingVideos() }
+    }
+
+    private func saveDetails(_ batch: [StreamAsset], userId: String?, isComplete: Bool = false) async throws {
+        await ServerAssetVerificationGate.shared.acquire()
+        let result = Result {
+            try Task.checkCancellation()
+            // The cache can have been cleared or changed to another account.
+            guard let metadata = dbManager.getSyncMetadata(), metadata.userId == userId,
+                  var receive = metadata.detailsReceive else { throw CancellationError() }
+            _ = try persistAssetBatch(batch, syncType: "delta")
+            receive.position = batch.last { $0.checkpoint != nil }?.checkpoint ?? receive.position
+            guard dbManager.saveDetailsReceive(isComplete ? nil : receive) else {
+                throw SyncError.syncFailed(reason: "Failed to persist the progress of asset details")
+            }
+        }
+        await ServerAssetVerificationGate.shared.release()
+        try result.get()
     }
 
     /// Batches already written before a reset are discarded by the cache clear.
@@ -511,6 +622,8 @@ struct SyncResult {
     let deletedCount: Int
     let metadataChangeCount: Int
     let needsFullSync: Bool
+    /// Assets cached before an update still lack what it added to them.
+    let lacksDetails: Bool
 
     var hasChanges: Bool { upsertedCount + backfilledCount + deletedCount + metadataChangeCount > 0 }
 }
