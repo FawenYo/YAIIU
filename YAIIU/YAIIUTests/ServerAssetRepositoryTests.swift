@@ -901,10 +901,11 @@ final class ServerAssetRepositoryTests: XCTestCase {
             """)
         let upgraded = ServerAssetRepository(connection: SQLiteConnection.testing(databasePath: databaseURL.path))
 
-        XCTAssertEqual(upgraded.serverOnlyAssets(syncedSince: nil), [], "its visibility is not known yet")
         XCTAssertEqual(upgraded.getSyncMetadata()?.hasLivePhotoVideos, false)
 
         XCTAssertTrue(upgraded.saveServerAssets([timelineRecord(1, second: 1)], syncType: "delta"))
+        XCTAssertNil(upgraded.serverOnlyAssets(syncedSince: nil), "others can still lack their details")
+        XCTAssertTrue(upgraded.saveDetailsReceive(nil))
         let assets = upgraded.serverOnlyAssets(syncedSince: nil) ?? []
         XCTAssertEqual(assets.map(\.serverId), [serverId(1)])
         upgraded.saveServerOnlyAssets(assets)

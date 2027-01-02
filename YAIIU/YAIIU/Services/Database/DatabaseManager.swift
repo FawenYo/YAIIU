@@ -471,6 +471,10 @@ final class DatabaseManager {
         )
     }
     
+    func saveDetailsReceive(_ receive: AssetDetailsReceive?) -> Bool {
+        serverRepo.saveDetailsReceive(receive)
+    }
+
     func getSyncMetadata() -> SyncMetadata? {
         serverRepo.getSyncMetadata()
     }

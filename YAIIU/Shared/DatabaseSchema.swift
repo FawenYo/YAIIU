@@ -6,7 +6,7 @@ import SQLite3
 /// that only launches the extension still reaches the current schema.
 /// Migration steps are append-only.
 enum DatabaseSchema {
-    static let version = 22
+    static let version = 23
 
     /// SQL for the iCloud GUID in `icloud_id`: the text after its last colon,
     /// as in `ICloudChecksumReuse.cloudGuid(of:)`. idx_server_cache_icloud_guid
@@ -72,6 +72,7 @@ enum DatabaseSchema {
             if currentVersion < 20 { migrateToV20() }
             if currentVersion < 21 { migrateToV21() }
             if currentVersion < 22 { createServerOnlyAssetsTable() }
+            if currentVersion < 23 { migrateToV23() }
 
             guard hasSchemaColumnsForCurrentVersion() else {
                 log(.error, "Database migration incomplete; retaining schema version \(currentVersion)")
@@ -426,8 +427,17 @@ enum DatabaseSchema {
             """)
         }
 
+        /// Version 23: progress of receiving every asset again while
+        /// has_live_photo_videos is 0. See `AssetDetailsReceive`.
+        private func migrateToV23() {
+            log(.info, "Migrating database to version 23: tracking how many server assets have their details")
+            addColumnIfMissing("sync_metadata", "asset_checkpoint", "TEXT")
+            addColumnIfMissing("sync_metadata", "details_position", "TEXT")
+        }
+
         private func hasSchemaColumnsForCurrentVersion() -> Bool {
-            ["last_ack", "server_url", "has_live_photo_videos"].allSatisfy(tableColumns("sync_metadata").contains)
+            ["last_ack", "server_url", "has_live_photo_videos", "asset_checkpoint", "details_position"]
+                .allSatisfy(tableColumns("sync_metadata").contains)
                 && ["source_checksum", "adjustment_version", "live_photo_video_id", "visibility", "is_favorite",
                     "width", "height", "duration_ms", "image_version"]
                     .allSatisfy(tableColumns("server_assets_cache").contains)

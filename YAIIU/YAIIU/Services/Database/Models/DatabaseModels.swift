@@ -93,6 +93,16 @@ struct SyncMetadata {
     /// lack display columns, and before version 20 a missing
     /// `live_photo_video_id` does not mean that there is no video.
     var hasLivePhotoVideos = true
+    var detailsReceive: AssetDetailsReceive?
+}
+
+/// Receiving every asset again to fill in what an update added to the cache. It
+/// can take minutes and continue on a later launch. The server keeps a single
+/// checkpoint, so the one of the regular sync has to be remembered here.
+struct AssetDetailsReceive {
+    var syncCheckpoint: String
+    /// The last asset received; nil before the first.
+    var position: String?
 }
 
 struct MultiResourceHashRecord {

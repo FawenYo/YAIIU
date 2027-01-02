@@ -282,11 +282,12 @@ final class ServerAssetSyncPersistenceTests: XCTestCase {
         // A server that rejects the request must not break the sync.
         api.failsForgettingCheckpoint = true
         guard case .success = await sync(service) else { return XCTFail("Expected delta sync to succeed") }
+        try await waitUntil { operations.values.contains("forget-asset-checkpoint") }
         XCTAssertEqual(store.getSyncMetadata()?.hasLivePhotoVideos, false)
 
         api.failsForgettingCheckpoint = false
         guard case .success = await sync(service) else { return XCTFail("Expected replayed sync to succeed") }
-        XCTAssertEqual(store.getSyncMetadata()?.hasLivePhotoVideos, true)
+        try await waitUntil { store.getSyncMetadata()?.hasLivePhotoVideos == true }
         XCTAssertEqual(isMissing(), ["without-video"])
         XCTAssertFalse(hashes.hasUncheckedHashes())
 
@@ -297,6 +298,121 @@ final class ServerAssetSyncPersistenceTests: XCTestCase {
         api.assetBatches = [[still("without-video", video: "video-2")]]
         guard case .success = await sync(service) else { return XCTFail("Expected delta sync to succeed") }
         XCTAssertEqual(isMissing(), [])
+    }
+
+    private func waitUntil(
+        _ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+        for _ in 0..<500 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(condition(), "Timed out", file: file, line: line)
+    }
+
+    /// A synced cache of `count` assets that lacks what an update added to them.
+    private func upgradedCache(
+        count: Int, lastAck: String
+    ) throws -> (store: RepositoryStore, server: CheckpointServer, missingDetails: () -> Int) {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("yaiiu-sync-\(UUID().uuidString).sqlite")
+        addTeardownBlock {
+            for suffix in ["", "-shm", "-wal"] { try? FileManager.default.removeItem(atPath: url.path + suffix) }
+        }
+        let connection = SQLiteConnection.testing(databasePath: url.path)
+        connection.ensureInitialized()
+        let store = RepositoryStore(connection: connection)
+        let server = CheckpointServer(assetCount: count)
+        XCTAssertTrue(store.saveServerAssets(server.assets.map {
+            ServerAssetRecord(immichId: $0.id, checksum: ServerAssetSyncService.convertBase64ToHex($0.checksum)!, ownerId: "owner-1")
+        }, syncType: "full"))
+        XCTAssertTrue(store.saveSyncMetadata(
+            lastSyncTime: Date(), syncType: "full", userId: "owner-1", serverURL: "https://immich.example",
+            totalAssets: count, lastAck: lastAck, hasLivePhotoVideos: false
+        ))
+        return (store, server, {
+            server.assets.filter { store.getServerAssetByImmichId($0.id)?.originalFilename == nil }.count
+        })
+    }
+
+    func testSyncBringsChangesBeforeTheMissingDetails() async throws {
+        let (store, server, missingDetails) = try upgradedCache(count: 7, lastAck: "AssetV2|07")
+        server.checkpoint = "AssetV2|07"
+        server.change("asset-02")
+
+        guard case .success(let result) = await sync(ServerAssetSyncService(apiService: server, dbManager: store)) else {
+            return XCTFail("Expected sync to succeed")
+        }
+
+        XCTAssertEqual(result.upsertedCount, 1)
+        try await waitUntil { store.getSyncMetadata()?.hasLivePhotoVideos == true }
+        XCTAssertEqual(server.streamStarts, ["AssetV2|07", nil])
+        XCTAssertEqual(missingDetails(), 0)
+        XCTAssertNil(store.getSyncMetadata()?.detailsReceive)
+        XCTAssertEqual(server.checkpoint, "AssetV2|08")
+    }
+
+    func testInterruptedReceiveContinuesWhereItStopped() async throws {
+        let (store, server, missingDetails) = try upgradedCache(count: 7, lastAck: "AssetV2|07")
+        server.checkpoint = "AssetV2|07"
+        server.batchesBeforeFailure = [nil, 2]
+
+        guard case .success = await sync(ServerAssetSyncService(apiService: server, dbManager: store)) else {
+            return XCTFail("Expected sync to succeed")
+        }
+        try await waitUntil { server.failures == 1 }
+        try await waitUntil { store.getSyncMetadata()?.detailsReceive?.position == "AssetV2|04" }
+        XCTAssertEqual(missingDetails(), 3)
+
+        // The app starts again later, and the server has one change for it.
+        server.change("asset-01")
+        guard case .success(let result) = await sync(ServerAssetSyncService(apiService: server, dbManager: store)) else {
+            return XCTFail("Expected sync to succeed")
+        }
+        XCTAssertEqual(result.upsertedCount, 1)
+        try await waitUntil { store.getSyncMetadata()?.hasLivePhotoVideos == true }
+        XCTAssertEqual(server.streamStarts, ["AssetV2|07", nil, "AssetV2|07", "AssetV2|04"])
+        XCTAssertEqual(missingDetails(), 0)
+    }
+
+    func testNextSyncInterruptsTheReceive() async throws {
+        let (store, server, missingDetails) = try upgradedCache(count: 7, lastAck: "AssetV2|07")
+        server.checkpoint = "AssetV2|07"
+        server.stallsReceive = true
+        let service = ServerAssetSyncService(apiService: server, dbManager: store)
+        guard case .success = await sync(service) else { return XCTFail("Expected sync to succeed") }
+        try await waitUntil { store.getSyncMetadata()?.detailsReceive?.position == "AssetV2|02" }
+
+        server.stallsReceive = false
+        guard case .success = await sync(service) else { return XCTFail("Expected sync to succeed") }
+
+        try await waitUntil { store.getSyncMetadata()?.hasLivePhotoVideos == true }
+        XCTAssertEqual(server.streamStarts, ["AssetV2|07", nil, "AssetV2|07", "AssetV2|02"])
+        XCTAssertFalse(server.hadOverlappingStreams)
+        XCTAssertEqual(missingDetails(), 0)
+    }
+
+    /// Earlier versions dropped the server's checkpoint and lost it when they were closed.
+    func testLostServerCheckpointIsRestoredFromTheLastSync() async throws {
+        let (store, server, missingDetails) = try upgradedCache(count: 7, lastAck: "AssetV2|07")
+
+        guard case .success(let result) = await sync(ServerAssetSyncService(apiService: server, dbManager: store)) else {
+            return XCTFail("Expected sync to succeed")
+        }
+
+        XCTAssertEqual(result.upsertedCount, 0)
+        try await waitUntil { store.getSyncMetadata()?.hasLivePhotoVideos == true }
+        XCTAssertEqual(server.streamStarts, ["AssetV2|07", nil])
+        XCTAssertEqual(missingDetails(), 0)
+    }
+
+    func testSyncWithoutAnyCheckpointBringsTheDetailsItself() async throws {
+        let (store, server, missingDetails) = try upgradedCache(count: 7, lastAck: "AssetMetadataV1|1")
+
+        guard case .success(let result) = await sync(ServerAssetSyncService(apiService: server, dbManager: store)) else {
+            return XCTFail("Expected sync to succeed")
+        }
+
+        XCTAssertEqual(result.upsertedCount, 7)
+        XCTAssertEqual(store.getSyncMetadata()?.hasLivePhotoVideos, true)
+        XCTAssertEqual(server.streamStarts, [nil])
+        XCTAssertEqual(missingDetails(), 0)
     }
 
     func testAssetBatchesPersistWhileStreaming() async throws {
@@ -702,7 +818,7 @@ private final class APIStub: ServerAssetSyncAPI, @unchecked Sendable {
     func streamAssets(
         serverURL: String,
         apiKey: String,
-        onBatch: ([StreamAsset]) throws -> Void
+        onBatch: ([StreamAsset]) async throws -> Void
     ) async throws -> SyncStreamSummary {
         if let ack = assetResetAck {
             assetResetAck = nil
@@ -710,7 +826,7 @@ private final class APIStub: ServerAssetSyncAPI, @unchecked Sendable {
         }
         if !metadataOnly {
             for batch in assetBatches {
-                try onBatch(batch)
+                try await onBatch(batch)
             }
         }
         operationsAtAssetStreamEnd = operations.values
@@ -752,11 +868,107 @@ private final class APIStub: ServerAssetSyncAPI, @unchecked Sendable {
         operations.append("send-acks")
     }
 
+    func assetCheckpoint(serverURL: String, apiKey: String) async throws -> String? { "AssetV2|asset-1" }
+
     var failsForgettingCheckpoint = false
     func forgetAssetCheckpoint(serverURL: String, apiKey: String) async throws {
         operations.append("forget-asset-checkpoint")
         if failsForgettingCheckpoint { throw ImmichAPIError.serverError(statusCode: 404, message: "") }
     }
+}
+
+/// Keeps one checkpoint like Immich: a stream starts behind it, in order of the
+/// last change. Streams batches of two.
+private final class CheckpointServer: ServerAssetSyncAPI, @unchecked Sendable {
+    private let lock = NSLock()
+    private var ids: [String]
+    private var changes: [String: Int]
+    private var _checkpoint: String?
+    private var _streamStarts: [String?] = []
+    private var _failures = 0
+    private var _stallsReceive = false
+    private var openStreams = 0
+    private var _hadOverlappingStreams = false
+    /// Per stream, how many batches arrive before the connection is lost.
+    var batchesBeforeFailure: [Int?] = []
+
+    init(assetCount: Int) {
+        ids = (1...assetCount).map { String(format: "asset-%02d", $0) }
+        changes = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($1, $0 + 1) })
+    }
+
+    var checkpoint: String? {
+        get { lock.withLock { _checkpoint } }
+        set { lock.withLock { _checkpoint = newValue } }
+    }
+    var streamStarts: [String?] { lock.withLock { _streamStarts } }
+    var failures: Int { lock.withLock { _failures } }
+    var hadOverlappingStreams: Bool { lock.withLock { _hadOverlappingStreams } }
+    /// A stream from the first asset stops after one batch until it is cancelled.
+    var stallsReceive: Bool {
+        get { lock.withLock { _stallsReceive } }
+        set { lock.withLock { _stallsReceive = newValue } }
+    }
+
+    func change(_ id: String) {
+        lock.withLock { changes[id] = changes.values.max()! + 1 }
+    }
+
+    var assets: [StreamAsset] {
+        lock.withLock {
+            ids.sorted { changes[$0]! < changes[$1]! }.map { id in
+                StreamAsset(
+                    id: id, checksum: Data(id.utf8).base64EncodedString(), originalFileName: "\(id).jpg",
+                    fileCreatedAt: nil, type: "IMAGE", ownerId: "owner-1", deletedAt: nil,
+                    checkpoint: String(format: "AssetV2|%02d", changes[id]!)
+                )
+            }
+        }
+    }
+
+    func getCurrentUser(serverURL: String, apiKey: String) async throws -> UserInfo {
+        UserInfo(id: "owner-1", email: "user@example.com", name: "User")
+    }
+
+    func streamAssets(
+        serverURL: String, apiKey: String, onBatch: ([StreamAsset]) async throws -> Void
+    ) async throws -> SyncStreamSummary {
+        let start = checkpoint
+        let index = lock.withLock {
+            _streamStarts.append(start)
+            openStreams += 1
+            _hadOverlappingStreams = _hadOverlappingStreams || openStreams > 1
+            return _streamStarts.count - 1
+        }
+        defer { lock.withLock { openStreams -= 1 } }
+        let stalls = stallsReceive && start == nil
+        let limit = batchesBeforeFailure.indices.contains(index) ? batchesBeforeFailure[index] : nil
+        let pending = assets.filter { asset in start.map { asset.checkpoint! > $0 } ?? true }
+        for (number, first) in stride(from: 0, to: pending.count, by: 2).enumerated() {
+            if number == limit {
+                lock.withLock { _failures += 1 }
+                throw URLError(.networkConnectionLost)
+            }
+            if stalls, number == 1 { try await Task.sleep(for: .seconds(60)) }
+            try await onBatch(Array(pending[first..<min(first + 2, pending.count)]))
+        }
+        return SyncStreamSummary(
+            acksByType: pending.last.map { ["AssetV2": $0.checkpoint!] } ?? [:], state: .data
+        )
+    }
+
+    func streamAssetMetadata(
+        serverURL: String, apiKey: String, onBatch: (AssetMetadataChanges) throws -> Void
+    ) async throws -> SyncStreamSummary {
+        SyncStreamSummary(acksByType: [:], state: .data)
+    }
+
+    func sendSyncAck(acks: [String], serverURL: String, apiKey: String) async throws {
+        if let ack = acks.first(where: { $0.hasPrefix("AssetV2|") }) { checkpoint = ack }
+    }
+
+    func assetCheckpoint(serverURL: String, apiKey: String) async throws -> String? { checkpoint }
+    func forgetAssetCheckpoint(serverURL: String, apiKey: String) async throws { checkpoint = nil }
 }
 
 private final class StoreStub: ServerAssetSyncStore, @unchecked Sendable {
@@ -832,6 +1044,8 @@ private final class StoreStub: ServerAssetSyncStore, @unchecked Sendable {
         return true
     }
 
+    func saveDetailsReceive(_ receive: AssetDetailsReceive?) -> Bool { true }
+
     func getServerAssetsCacheCount() -> Int { 1 }
 
     func backfillImmichIdsFromServerCache() -> Int {
@@ -870,6 +1084,7 @@ private final class RepositoryStore: ServerAssetSyncStore, @unchecked Sendable {
             totalAssets: totalAssets, lastAck: lastAck, hasLivePhotoVideos: hasLivePhotoVideos
         )
     }
+    func saveDetailsReceive(_ receive: AssetDetailsReceive?) -> Bool { assets.saveDetailsReceive(receive) }
     func getServerAssetsCacheCount() -> Int { assets.getServerAssetsCacheCount() }
     func backfillImmichIdsFromServerCache() -> Int { 0 }
 }

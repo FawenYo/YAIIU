@@ -823,7 +823,7 @@ class ImmichAPIService: NSObject {
     func streamAssets(
         serverURL: String,
         apiKey: String,
-        onBatch: ([StreamAsset]) throws -> Void
+        onBatch: ([StreamAsset]) async throws -> Void
     ) async throws -> SyncStreamSummary {
         logDebug("Fetching assets via sync stream", category: .api)
         // AssetsV2 replaces the deprecated AssetsV1 request type in Immich 3.0.
@@ -832,12 +832,13 @@ class ImmichAPIService: NSObject {
             var assetCount = 0
             let summary = try await Self.parseAssetStream(bytes) { batch in
                 assetCount += batch.count
-                try onBatch(batch)
+                try await onBatch(batch)
             }
             logDebug("Asset stream returned \(assetCount) assets and \(summary.acks.count) checkpoints", category: .api)
             return summary
         } catch {
             bytes.task.cancel()
+            guard !Task.isCancelled else { throw CancellationError() }
             logError("Asset stream failed: \(error.localizedDescription)", category: .api)
             throw error
         }
@@ -910,16 +911,29 @@ class ImmichAPIService: NSObject {
     /// Sends ack values to the server to mark events as processed, enabling incremental stream next call.
     func sendSyncAck(acks: [String], serverURL: String, apiKey: String) async throws {
         logDebug("Sending sync ack: \(acks)", category: .api)
-        try await changeSyncAcks(method: "POST", body: ["acks": acks], serverURL: serverURL, apiKey: apiKey)
+        try await requestSyncAcks(method: "POST", body: ["acks": acks], serverURL: serverURL, apiKey: apiKey)
+    }
+
+    /// Where the next asset stream starts; nil when it starts with the first asset.
+    func assetCheckpoint(serverURL: String, apiKey: String) async throws -> String? {
+        struct Checkpoint: Decodable {
+            let type: String
+            let ack: String
+        }
+        let data = try await requestSyncAcks(method: "GET", body: nil, serverURL: serverURL, apiKey: apiKey)
+        return try JSONDecoder().decode([Checkpoint].self, from: data).first { $0.type == "AssetV2" }?.ack
     }
 
     /// Makes the next asset stream send every asset again. Deletions and
     /// metadata keep their checkpoints.
     func forgetAssetCheckpoint(serverURL: String, apiKey: String) async throws {
-        try await changeSyncAcks(method: "DELETE", body: ["types": ["AssetV2"]], serverURL: serverURL, apiKey: apiKey)
+        try await requestSyncAcks(method: "DELETE", body: ["types": ["AssetV2"]], serverURL: serverURL, apiKey: apiKey)
     }
 
-    private func changeSyncAcks(method: String, body: [String: Any], serverURL: String, apiKey: String) async throws {
+    @discardableResult
+    private func requestSyncAcks(
+        method: String, body: [String: Any]?, serverURL: String, apiKey: String
+    ) async throws -> Data {
         guard let url = URL(string: "\(serverURL)/api/sync/ack") else {
             throw ImmichAPIError.invalidURL
         }
@@ -930,7 +944,7 @@ class ImmichAPIService: NSObject {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.timeoutInterval = 30
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        request.httpBody = try body.map { try JSONSerialization.data(withJSONObject: $0) }
 
         let (data, response) = try await URLSession.shared.data(for: request)
 
@@ -943,6 +957,7 @@ class ImmichAPIService: NSObject {
             logError("Sync ack \(method) failed: HTTP \(httpResponse.statusCode) - \(errorMessage)", category: .api)
             throw ImmichAPIError.serverError(statusCode: httpResponse.statusCode, message: errorMessage)
         }
+        return data
     }
 
     /// Rows per SQLite commit. Larger commits write each dirty index page
@@ -991,17 +1006,18 @@ class ImmichAPIService: NSObject {
     static func parseAssetStream<Bytes: AsyncSequence>(
         _ bytes: Bytes,
         batchSize: Int = syncBatchSize,
-        onBatch: ([StreamAsset]) throws -> Void
+        onBatch: ([StreamAsset]) async throws -> Void
     ) async throws -> SyncStreamSummary where Bytes.Element == UInt8 {
         var parser = AssetStreamParser()
-        try await forEachStreamObject(in: bytes, description: "Asset stream") { object in
-            parser.consume(object)
+        try await forEachStreamObject(in: bytes, description: "Asset stream") {
+            parser.consume($0)
+        } afterEach: {
             if parser.pendingCount >= batchSize {
-                try onBatch(parser.drainPending())
+                try await onBatch(parser.drainPending())
             }
         }
         if parser.pendingCount > 0 {
-            try onBatch(parser.drainPending())
+            try await onBatch(parser.drainPending())
         }
         return parser.summary
     }
@@ -1142,7 +1158,8 @@ class ImmichAPIService: NSObject {
                         durationMilliseconds: entityData["duration"] as? Int,
                         imageVersion: (entityData["thumbhash"] as? String)
                             .map { Int64(bitPattern: StableDigest.of($0)) }
-                    )
+                    ),
+                    checkpoint: object["ack"] as? String
                 ))
                 collectLatestAck(from: object, into: &acksByType)
             case "AssetDeleteV1":
@@ -1185,10 +1202,13 @@ class ImmichAPIService: NSObject {
 
     /// Parses NDJSON as bytes arrive so neither the response body nor every
     /// decoded line is resident at once; only the current line is buffered.
+    /// `body` runs inside an autorelease pool, which cannot span a suspension;
+    /// work that has to wait goes into `afterEach`.
     private static func forEachStreamObject<Bytes: AsyncSequence>(
         in bytes: Bytes,
         description: String,
-        _ body: ([String: Any]) throws -> Void
+        _ body: ([String: Any]) throws -> Void,
+        afterEach: () async throws -> Void = {}
     ) async throws where Bytes.Element == UInt8 {
         var line: [UInt8] = []
         line.reserveCapacity(4096)
@@ -1197,6 +1217,7 @@ class ImmichAPIService: NSObject {
                 if !line.isEmpty {
                     try consumeStreamLine(line, description: description, body)
                     line.removeAll(keepingCapacity: true)
+                    try await afterEach()
                 }
             } else {
                 line.append(byte)
@@ -1356,6 +1377,8 @@ struct StreamAsset {
     let deleteEvent: Bool
     let livePhotoVideoId: String?
     let display: ServerAssetDisplay?
+    /// Acknowledging it makes the next stream start behind this asset.
+    let checkpoint: String?
 
     init(
         id: String,
@@ -1367,7 +1390,8 @@ struct StreamAsset {
         deletedAt: String?,
         deleteEvent: Bool = false,
         livePhotoVideoId: String? = nil,
-        display: ServerAssetDisplay? = nil
+        display: ServerAssetDisplay? = nil,
+        checkpoint: String? = nil
     ) {
         self.id = id
         self.checksum = checksum
@@ -1379,6 +1403,7 @@ struct StreamAsset {
         self.deleteEvent = deleteEvent
         self.livePhotoVideoId = livePhotoVideoId
         self.display = display
+        self.checkpoint = checkpoint
     }
 
     var isDeleted: Bool { deleteEvent || deletedAt != nil }
